@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en" data-client="rust">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drawpile Web · Rust</title>
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { margin: 0; height: 100%; background: #25282d; color: white; }
+    #startup { height: 100%; display: grid; place-content: center; gap: 12px; font: 16px system-ui; }
+    button { font: inherit; padding: 12px 32px; border: 0; border-radius: 6px; cursor: pointer; }
+    #new-room { background: #465568; color: white; }
+    #startup.loading { position: fixed; inset: 0; z-index: 1; pointer-events: none; background: #25282d; }
+    #startup.loading::before { content: ""; width: 24px; height: 24px; margin: auto; border: 3px solid #465568; border-top-color: white; border-radius: 50%; animation: spin 800ms linear infinite; }
+    @keyframes spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) { #startup.loading::before { animation: none; } }
+    #startup label { display: grid; gap: 5px; font-size: 14px; color: #bcc9dc; }
+    #renderer { font: inherit; background: #1b1e24; color: white; padding: 8px; border: 1px solid #465568; border-radius: 6px; }
+    #graphics-error { position: fixed; inset: 0; z-index: 3; padding: 15vh 20px; text-align: center; font: 16px system-ui; background: #25282d; }
+    #graphics-error a { color: #96c4ff; }
+    canvas { touch-action: none; }
+    #load-progress { display: none; position: fixed; z-index: 2; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 8px 14px; background: #24272e; border: 1px solid #465568; border-radius: 8px; font: 14px system-ui; align-items: center; gap: 12px; }
+    body[data-loading] #load-progress { display: flex; }
+    #load-progress button { color: white; background: #394455; padding: 5px 10px; }
+    #export-status { display: none; position: fixed; z-index: 2; top: 56px; left: 50%; transform: translateX(-50%); padding: 8px 14px; background: #24272e; border: 1px solid #465568; border-radius: 8px; font: 14px system-ui; pointer-events: none; }
+    body[data-exporting] #export-status { display: block; }
+  </style>
+</head>
+<body>
+  <div id="export-status" role="status">Exporting image…</div>
+  <div id="load-progress" role="status"><span id="load-status">Opening…</span><button id="cancel-load">Cancel</button></div>
+  <div id="graphics-error" hidden role="alert">Could not open the drawing surface. <a>Choose another renderer</a></div>
+  <div id="startup">
+    <button>Start</button><button id="new-room">New room</button>
+    <label>Renderer
+      <select id="renderer">
+        <option value="room">WebGL2 for shared rooms</option>
+        <option value="auto">Automatic</option>
+        <option value="webgl2">WebGL2</option>
+      </select>
+    </label>
+  </div>
+  <script type="module">
+    import "./history.js";
+    // Queue a regular task. A chain of boosted scheduler.yield continuations
+    // can starve the cancel button and other normal-priority work in Chrome.
+    const tasks = new MessageChannel();
+    const pending = [];
+    tasks.port1.onmessage = () => pending.shift()();
+    window.drawpileYield = () => new Promise(resolve => {
+      pending.push(resolve);
+      tasks.port2.postMessage(null);
+    });
+    window.drawpilePipeline = name => {
+      if (name === "shaders") performance.mark("drawpile-device-ready");
+      performance.mark("drawpile-pipeline-" + name);
+      return window.drawpileYield();
+    };
+    // Resume in a task *after* a paint opportunity, not in an rAF microtask.
+    // Hidden tabs may not receive rAF at all.
+    window.drawpilePaintPhase = async phase => {
+      performance.mark("drawpile-" + phase);
+      if (!document.hidden) await new Promise(resolve => {
+        const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+        const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 48);
+      });
+      await window.drawpileYield();
+    };
+    window.drawpileEncode = async (module, pixels, mime, quality, width, height) => {
+      const worker = new Worker("./export-worker.js", {type: "module"});
+      let timer;
+      try {
+        return await new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("Image export timed out")), 30000);
+          worker.onmessage = event => resolve(event.data);
+          worker.onerror = worker.onmessageerror = event => {
+            event.preventDefault();
+            reject(new Error(event.message || "Image worker failed"));
+          };
+          worker.postMessage({module, pixels, mime, quality, width, height}, [pixels.buffer]);
+        });
+      } finally {
+        clearTimeout(timer);
+        worker.terminate();
+      }
+    };
+    document.querySelector("#cancel-load").onclick = () => { document.body.dataset.loading = "cancel"; };
+    const startup = document.querySelector("#startup");
+    const startButton = startup.querySelector("button");
+    const newRoom = document.querySelector("#new-room");
+    const url = new URL(location.href);
+    const renderer = document.querySelector("#renderer");
+    const requested = url.searchParams.get("renderer");
+    renderer.value = ["webgl2", "auto"].includes(requested) ? requested : "room";
+    async function loadRuntime() {
+      const [api, response] = await Promise.all([import("./drawpile.js"), fetch("./drawpile_bg.wasm")]);
+      if (!response.ok) throw new Error("WASM request failed (" + response.status + ")");
+      return { api, wasm: await api.default({ module_or_path: response }) };
+    }
+    let prepared;
+    if (url.searchParams.has("room")) {
+      startButton.textContent = "Join room";
+      newRoom.remove();
+      // Fetch and compile while the invitation is visible. No canvas, GPU,
+      // identity or WebSocket until Join. Retry a failed prefetch on click.
+      if (!document.hidden && !navigator.connection?.saveData) {
+        prepared = loadRuntime().catch(() => undefined);
+      }
+    }
+    newRoom.addEventListener("click", () => {
+      url.searchParams.set("room", crypto.randomUUID());
+      history.replaceState(null, "", url);
+      startButton.click();
+    });
+    startButton.addEventListener("click", async () => {
+      const webgl2 = renderer.value === "webgl2" ||
+        (renderer.value === "room" && url.searchParams.has("room"));
+      const retry = new URL(url);
+      retry.searchParams.set("renderer", webgl2 ? "auto" : "webgl2");
+      document.querySelector("#graphics-error a").href = retry.href;
+      if (renderer.value === "room") url.searchParams.delete("renderer");
+      else url.searchParams.set("renderer", renderer.value);
+      history.replaceState(null, "", url);
+      startup.textContent = "Loading…";
+      startup.classList.add("loading");
+      try {
+        const { api, wasm } = (await prepared) ?? await loadRuntime();
+        const { start, history_buffer_bytes, history_allocated_bytes } = api;
+        performance.mark("drawpile-runtime-ready");
+        window.benchmarkMemory = wasm.memory;
+        window.benchmarkHistoryBytes = history_buffer_bytes;
+        window.benchmarkHistoryAllocated = history_allocated_bytes;
+        window.benchmarkHistoryOffloaded = api.history_offloaded_bytes;
+        window.benchmarkHistoryRestored = api.history_restored_blocks;
+        // GPUI 0.3 reports backend initialization failure before it calls
+        // the Rust application callback. Keep a route back to this room.
+        const failure = document.querySelector("#graphics-error");
+        const launch = new MutationObserver(() => {
+          const message = document.querySelector("body > p");
+          if (message?.textContent.startsWith("Failed to initialize browser graphics:")) {
+            failure.hidden = false;
+          }
+          if (!failure.hidden || document.body.hasAttribute("data-ready")) {
+            startup.remove();
+            launch.disconnect();
+          }
+        });
+        launch.observe(document.body, {childList: true, attributes: true, attributeFilter: ["data-ready"]});
+        launch.observe(failure, {attributes: true, attributeFilter: ["hidden"]});
+        await window.drawpilePaintPhase("launch");
+        start(webgl2);
+      } catch (error) {
+        startup.textContent = String(error);
+        throw error;
+      }
+    }, { once: true });
+  </script>
+</body>
+</html>
