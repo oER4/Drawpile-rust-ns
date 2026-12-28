@@ -592,6 +592,14 @@ impl Board {
             .flex_wrap()
             .items_center()
             .px_2()
+            .when(self.member.is_some(), |bar| {
+                // Reserve the right edge for the HTML profile and traQ avatar.
+                bar.pr(if window.viewport_size().width >= px(960.) {
+                    px(188.)
+                } else {
+                    px(48.)
+                })
+            })
             .gap_1()
             .text_sm()
             .h(super::toolbar_height(window))

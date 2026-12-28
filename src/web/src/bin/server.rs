@@ -5,6 +5,7 @@ fn main() {}
 #[cfg(not(target_arch = "wasm32"))]
 mod server {
     mod assets;
+    mod auth;
     use assets::asset;
     mod history;
     mod snapshots;
@@ -47,6 +48,7 @@ mod server {
 
     struct Submission {
         batch: Batch,
+        writer: Option<Arc<()>>,
         reject: mpsc::Sender<()>,
         received: Instant,
     }
@@ -119,6 +121,7 @@ mod server {
         history_bytes: usize,
         frames: HashMap<usize, Bytes>,
         last_id: HashMap<u64, u64>,
+        writers: HashMap<u64, std::sync::Weak<()>>,
         base_owner: u64,
         layout: Document,
         updated: watch::Sender<Published>,
@@ -136,6 +139,7 @@ mod server {
                 history_bytes: 0,
                 frames: HashMap::new(),
                 last_id: HashMap::new(),
+                writers: HashMap::new(),
                 base_owner: 0,
                 layout: Document::default(),
                 updated: watch::channel(Published::cursor(0)).0,
@@ -338,6 +342,7 @@ mod server {
         // next commit without growing the queue.
         let mut submissions = Vec::with_capacity(QUEUE_CAPACITY);
         let mut group = Vec::with_capacity(QUEUE_CAPACITY);
+        let mut writers = Vec::new();
         let mut latest = HashMap::with_capacity(QUEUE_CAPACITY);
         let mut pressure = StoragePressure::default();
         while queue.recv_many(&mut submissions, QUEUE_CAPACITY).await > 0 {
@@ -358,7 +363,15 @@ mod server {
             let room = state.lock().await;
             let mut layout = room.layout.clone();
             latest.clear();
-            for Submission { batch, reject, .. } in submissions.drain(..) {
+            // Keep the writer slot until the last queued edit is committed.
+            // A new tab must start from the committed sequence number.
+            for Submission {
+                batch,
+                reject,
+                writer,
+                ..
+            } in submissions.drain(..)
+            {
                 let id = latest
                     .entry(batch.client)
                     .or_insert_with(|| room.last_id.get(&batch.client).copied().unwrap_or(0));
@@ -370,6 +383,9 @@ mod server {
                     continue;
                 }
                 *id = batch.id;
+                if let Some(writer) = writer {
+                    writers.push(writer);
+                }
                 group.push(batch);
             }
             if group.is_empty() {
@@ -413,6 +429,7 @@ mod server {
                     for (batch, bytes) in group.drain(..).zip(encoded) {
                         room.append_encoded(batch, bytes);
                     }
+                    writers.clear();
                     debug_assert_eq!(published.end, room.history.len());
                     room.updated.send_replace(published);
                     if let Some(dequeued) = dequeued {
@@ -546,6 +563,7 @@ mod server {
         let (tx, rx) = mpsc::channel(QUEUE_CAPACITY);
         let (reject, _rejected) = mpsc::channel(1);
         let submit = |id| Submission {
+            writer: None,
             batch: Batch {
                 client: 1,
                 id,
@@ -675,6 +693,7 @@ mod server {
 
     async fn upgrade(
         State(server): State<Server>,
+        member: Option<axum::Extension<auth::Member>>,
         Path(name): Path<String>,
         Query(cursor): Query<Cursor>,
         headers: HeaderMap,
@@ -683,7 +702,12 @@ mod server {
         let origin = headers.get(header::ORIGIN).and_then(|s| s.to_str().ok());
         let host = headers.get(header::HOST).and_then(|s| s.to_str().ok());
         if !host.is_some_and(|host| {
-            origin == Some(&format!("https://{host}")) || origin == Some(&format!("http://{host}"))
+            let local = host
+                .split(':')
+                .next()
+                .is_some_and(|h| matches!(h, "localhost" | "127.0.0.1"));
+            origin == Some(&format!("https://{host}"))
+                || ((member.is_none() || local) && origin == Some(&format!("http://{host}")))
         }) {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -695,12 +719,19 @@ mod server {
         {
             return StatusCode::BAD_REQUEST.into_response();
         }
+        let account = member.map(|member| member.identity(&name));
         let mut rooms = server.rooms.lock().await;
         if rooms.len() >= MAX_ROOMS && !rooms.contains_key(&name) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         let log = store::RoomLog {
-            name: name.clone(),
+            // A colon cannot occur in a public room name. Never expose hard
+            // rooms if the same database is later started in local mode.
+            name: if account.is_some() {
+                format!("hard:{name}")
+            } else {
+                name.clone()
+            },
             db: server.db,
         };
         let room = if let Some(room) = rooms.get(&name).filter(|room| !room.queue.is_closed()) {
@@ -716,23 +747,48 @@ mod server {
         };
         ws.max_message_size(MAX_FRAME)
             .max_frame_size(MAX_FRAME)
-            .on_upgrade(move |socket| connection(socket, room, cursor))
+            .on_upgrade(move |socket| connection(socket, room, cursor, account))
     }
 
-    async fn connection(mut socket: WebSocket, room: RoomHandle, cursor: Cursor) {
+    async fn connection(
+        mut socket: WebSocket,
+        room: RoomHandle,
+        cursor: Cursor,
+        account: Option<(String, u64)>,
+    ) {
         let Ok(Some(Ok(Message::Text(key)))) =
             tokio::time::timeout(Duration::from_secs(5), socket.recv()).await
         else {
             return;
         };
-        if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return;
-        }
-        // Only the public identifier appears in the shared log.
-        let hash = Sha256::digest(key.as_bytes());
-        let client = u64::from_le_bytes(hash[..8].try_into().unwrap()).max(1);
+        let (client, writer) = if let Some((expected, client)) = account {
+            if key.as_str() != expected {
+                close(&mut socket, 4001, "Account changed").await;
+                return;
+            }
+            (client, Some(Arc::new(())))
+        } else {
+            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                close(&mut socket, 1008, "Invalid member key").await;
+                return;
+            }
+            let hash = Sha256::digest(key.as_bytes());
+            (
+                u64::from_le_bytes(hash[..8].try_into().unwrap()).max(1),
+                None,
+            )
+        };
         let (mut updates, mut offset, snapshot, identity) = {
             let mut room = room.state.lock().await;
+            if let Some(writer) = &writer {
+                room.writers.retain(|_, w| w.strong_count() > 0);
+                if room.writers.contains_key(&client) {
+                    drop(room);
+                    close(&mut socket, 4009, "Room already open for this account").await;
+                    return;
+                }
+                room.writers.insert(client, Arc::downgrade(writer));
+            }
             if room.base_owner == 0 && room.history.len() == 0 {
                 room.base_owner = client;
             }
@@ -823,7 +879,7 @@ mod server {
                             let Some(batch) = wire::decode_batch(&bytes) else { break };
                             if batch.client != client { break; }
                             let received = Instant::now();
-                            if room.queue.send(Submission { batch, reject: reject.clone(), received }).await.is_err() { break; }
+                            if room.queue.send(Submission { batch, writer: writer.clone(), reject: reject.clone(), received }).await.is_err() { break; }
                         }
                         Some(Ok(Message::Pong(_) | Message::Ping(_))) => {}
                         Some(Ok(Message::Text(_))) => break,
@@ -832,10 +888,14 @@ mod server {
                 }
             }
         }
+        close(&mut socket, 1008, "Invalid operation or room full").await;
+    }
+
+    async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
         let _ = socket
             .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                code: 1008,
-                reason: "Invalid operation or room full".into(),
+                code,
+                reason: reason.into(),
             })))
             .await;
     }
@@ -851,11 +911,17 @@ mod server {
             std::path::Path::new(".")
         };
         let dist = root.join("dist");
+        let hard = auth::hard_enabled()?;
+        let index = if hard {
+            auth::index(&dist)?
+        } else {
+            asset(&dist, "index.html", "text/html; charset=utf-8")?
+        };
         let path = std::env::var_os("DRAWPILE_DB")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.join("data/rooms.redb"));
         let app = Router::new()
-            .route("/", asset(&dist, "index.html", "text/html; charset=utf-8")?)
+            .route("/", index)
             .route(
                 "/drawpile.js",
                 asset(&dist, "drawpile.js", "text/javascript")?,
@@ -881,6 +947,11 @@ mod server {
                     memory: Arc::new(Semaphore::new(128)),
                 },
             });
+        let app = if hard {
+            app.layer(axum::middleware::from_fn(auth::require_member))
+        } else {
+            app
+        };
         let listener = tokio::net::TcpListener::bind(address).await?;
         println!("http://{}", listener.local_addr()?);
         axum::serve(listener, app).await

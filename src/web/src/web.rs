@@ -32,6 +32,7 @@ use web_sys::PointerEvent;
 #[derive(Default)]
 struct Board {
     session: Replica,
+    member: Option<String>,
     connection: Option<Connection>,
     brush: Brush,
     pen: crate::stabilizer::Input,

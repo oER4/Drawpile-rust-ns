@@ -142,6 +142,15 @@ struct Socket {
     _close: Closure<dyn FnMut(CloseEvent)>,
 }
 
+impl Connection {
+    fn checkpoint_key(&self) -> String {
+        match self.key.strip_prefix("traq:") {
+            Some(name) => format!("{}#traq:{name}", self.url),
+            None => self.url.clone(),
+        }
+    }
+}
+
 impl Drop for Socket {
     fn drop(&mut self) {
         self.ws.set_onmessage(None);
@@ -180,6 +189,13 @@ fn room_key(room: &str) -> String {
 impl Board {
     pub fn join_room(&mut self, cx: &mut Context<Self>) {
         let window = web_sys::window().unwrap();
+        self.member = window
+            .document()
+            .unwrap()
+            .body()
+            .unwrap()
+            .get_attribute("data-traq")
+            .filter(|name| !name.is_empty());
         let location = window.location();
         let params = UrlSearchParams::new_with_str(&location.search().unwrap()).unwrap();
         let Some(room) = params.get("room") else {
@@ -199,7 +215,10 @@ impl Board {
             flushing: false,
             checkpoint: params.get("checkpoint").as_deref() != Some("false"),
             packed: params.get("packed").as_deref() != Some("false"),
-            key: room_key(&room),
+            key: self
+                .member
+                .as_ref()
+                .map_or_else(|| room_key(&room), |name| format!("traq:{name}")),
             base_owner: 0,
             initial_sync_complete: false,
         });
@@ -238,7 +257,7 @@ impl Board {
             self.connect(cx);
             return;
         }
-        let key = self.connection.as_ref().unwrap().url.clone();
+        let key = self.connection.as_ref().unwrap().checkpoint_key();
         cx.spawn(async move |board, app| {
             let _ = wasm_bindgen_futures::JsFuture::from(super::paint_phase("window-ready")).await;
             let cached = super::cache::load(&key).await;
@@ -338,7 +357,7 @@ impl Board {
                         connection.checkpoint = false;
                         let _ = connection.socket.as_ref().unwrap().ws.close();
                     } else if connection.checkpoint {
-                        let key = connection.url.clone();
+                        let key = connection.checkpoint_key();
                         let data = std::mem::take(&mut parts);
                         wasm_bindgen_futures::spawn_local(async move {
                             let _ = super::cache::save(key, data).await;
@@ -387,10 +406,14 @@ impl Board {
                 let connection = board.connection.as_mut().unwrap();
                 connection.status = "Offline";
                 board.session.reconnect();
-                if event.code() == 1008 {
-                    connection.status = "Room unavailable";
-                } else {
-                    board.retry(cx);
+                match event.code() {
+                    1008 => connection.status = "Room unavailable",
+                    4001 => connection.status = "Account changed · reload",
+                    4009 => {
+                        board.retry(cx);
+                        board.connection.as_mut().unwrap().status = "Open in another tab";
+                    }
+                    _ => board.retry(cx),
                 }
                 cx.notify();
             });

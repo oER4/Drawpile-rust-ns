@@ -24,9 +24,15 @@
     #load-progress button { color: white; background: #394455; padding: 5px 10px; }
     #export-status { display: none; position: fixed; z-index: 2; top: 56px; left: 50%; transform: translateX(-50%); padding: 8px 14px; background: #24272e; border: 1px solid #465568; border-radius: 8px; font: 14px system-ui; pointer-events: none; }
     body[data-exporting] #export-status { display: block; }
+    #account:not([hidden]) { position: fixed; top: 7px; right: 10px; z-index: 2; display: flex; align-items: center; gap: 8px; font: 600 14px system-ui; color: #d8e3f3; }
+    #account-name { max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
+    #avatar { position: relative; width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: #465568; text-align: center; line-height: 28px; border: 1px solid #7286a3; }
+    #avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #24272e; }
+    @media (max-width: 959px) { body[data-ready] #account-name { display: none; } }
   </style>
 </head>
-<body>
+<body data-traq="">
+  <div id="account" hidden><span id="account-name"></span><span id="avatar" aria-hidden="true"></span></div>
   <div id="export-status" role="status">Exporting image…</div>
   <div id="load-progress" role="status"><span id="load-status">Opening…</span><button id="cancel-load">Cancel</button></div>
   <div id="graphics-error" hidden role="alert">Could not open the drawing surface. <a>Choose another renderer</a></div>
@@ -42,6 +48,21 @@
   </div>
   <script type="module">
     import "./history.js";
+    const member = document.body.dataset.traq;
+    if (member) {
+      const account = document.querySelector("#account");
+      account.title = "@" + member;
+      document.querySelector("#account-name").textContent = account.title;
+      account.hidden = false;
+      const avatar = document.querySelector("#avatar");
+      avatar.textContent = member[0].toUpperCase();
+      const icon = new Image();
+      icon.alt = "";
+      icon.crossOrigin = "anonymous";
+      icon.referrerPolicy = "no-referrer";
+      icon.onload = () => avatar.append(icon);
+      icon.src = "https://q.trap.jp/api/v3/public/icon/" + encodeURIComponent(member);
+    }
     // Queue a regular task. A chain of boosted scheduler.yield continuations
     // can starve the cancel button and other normal-priority work in Chrome.
     const tasks = new MessageChannel();
