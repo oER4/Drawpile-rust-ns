@@ -7,6 +7,12 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use wasm_bindgen::prelude::*;
 use web_sys::{CloseEvent, MessageEvent, UrlSearchParams, WebSocket};
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvRetryDelay)]
+    fn retry_delay(ms: u32) -> js_sys::Promise;
+}
+
 // Chrome can deliver the entire checkpoint and its trailing log before
 // the next animation frame. Yield after a few milliseconds of decoding.
 // Keep the queue per socket so an old connection cannot mutate a new one.
@@ -441,9 +447,11 @@ impl Board {
         connection.retry += 1;
         connection.status = "Reconnecting";
         cx.notify();
-        let timer = cx.background_executor().timer(Duration::from_millis(delay));
+        // Listen immediately so an online event before the next GPUI task
+        // can interrupt even the longest backoff. Only sync resets retry.
+        let wake = wasm_bindgen_futures::JsFuture::from(retry_delay(delay));
         cx.spawn(async move |board, app| {
-            timer.await;
+            let _ = wake.await;
             let _ = board.update(app, |board, cx| board.connect(cx));
         })
         .detach();

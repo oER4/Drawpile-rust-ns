@@ -72,6 +72,16 @@
       pending.push(resolve);
       tasks.port2.postMessage(null);
     });
+    // Wake the same retry once, whether the network returns or the timer wins.
+    window.rustcanvRetryDelay = ms => new Promise(resolve => {
+      const resume = () => {
+        clearTimeout(timer);
+        window.removeEventListener("online", resume);
+        resolve();
+      };
+      const timer = setTimeout(resume, ms);
+      window.addEventListener("online", resume);
+    });
     window.rustcanvPipeline = name => {
       if (name === "shaders") performance.mark("rustcanv-device-ready");
       performance.mark("rustcanv-pipeline-" + name);

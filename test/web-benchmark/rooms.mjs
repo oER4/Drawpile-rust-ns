@@ -77,9 +77,11 @@ async function open(url, create = false, renderer = null) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   const page = await context.newPage();
   await page.addInitScript(() => {
+    window.testSocketAttempts = 0;
     window.WebSocket = class extends WebSocket {
       constructor(...args) {
         super(...args);
+        window.testSocketAttempts++;
         window.testSocket = this;
       }
     };
@@ -355,14 +357,23 @@ async function exerciseRooms(url, room, first, second) {
 
   const previous = first.received.at(-1);
   const cursor = previous.offset + previous.batches.length;
+  const beforeDisconnect = first.received.length;
+  const attempts = await first.page.evaluate(() => window.testSocketAttempts);
   await first.context.setOffline(true);
   await first.page.evaluate(() => window.testSocket.close());
   await waitFor(() => first.sockets[0].isClosed(), "disconnect");
   await line(first.page, 420);
   await line(second.page, 480);
   assert(!(await pixels(first.page)).equals(await pixels(second.page)));
+  // Reproduce slow CI runs: the next timer is 8 s away after four
+  // failed retries. Count constructor calls even when CDP sees no handshake.
+  await first.page.waitForFunction(initial => window.testSocketAttempts >= initial + 4
+    && window.testSocket.readyState === WebSocket.CLOSED, attempts, { timeout: 30000 });
+  const onlineAt = performance.now();
   await first.context.setOffline(false);
-  await waitFor(() => first.sockets.length > 1 && first.received.some(msg => msg.offset === cursor && msg.batches.length), "resume");
+  await waitFor(() => first.received.slice(beforeDisconnect).some(msg =>
+    msg.offset === cursor && msg.batches.length), "resume");
+  console.log("Room replay after network restored (ms):", Math.round(performance.now() - onlineAt));
   await sameCanvas(first, second, "replayed offline stroke");
   const late = await open(room);
   await waitFor(() => ready(late), "late join");
