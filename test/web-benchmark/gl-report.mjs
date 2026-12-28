@@ -54,7 +54,7 @@ for (const directory of process.argv.slice(2)) {
   for (const run of report.runs) {
     const {windows, midJoin} = run;
     const {gl} = windows.at(-1);
-    assert(gl?.calls.blitFramebuffer, "Run WebGL2 with DRAWPILE_PROFILE_GL=1");
+    assert(gl?.calls.blitFramebuffer, "Run WebGL2 with RUSTCANV_PROFILE_GL=1");
     const {before, after} = steadyWindows(windows, midJoin);
     console.log(JSON.stringify({
       directory, browser: report.browser, writers: run.writers, elapsedMs: run.elapsedMs,

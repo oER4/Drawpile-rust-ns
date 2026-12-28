@@ -1,4 +1,4 @@
-// Modified for Drawpile Web: yield between pipeline creations on first launch.
+// Modified for rustcanv: yield between pipeline creations on first launch.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -28,7 +28,7 @@ fn command_phase(phase: u32) {
     use wasm_bindgen::{JsCast, JsValue};
     thread_local! {
         static PROBE: Option<js_sys::Function> =
-            js_sys::Reflect::get(&js_sys::global(), &"drawpileCommandPhase".into())
+            js_sys::Reflect::get(&js_sys::global(), &"rustcanvCommandPhase".into())
                 .ok().and_then(|value| value.dyn_into().ok());
     }
     PROBE.with(|hook| {
@@ -89,7 +89,7 @@ struct GlobalParams {
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-// Drawpile's flat UI and non-overlapping canvas blocks use GPUI's normal
+// rustcanv's flat UI and non-overlapping canvas blocks use GPUI's normal
 // back-to-front batch order. Skip a full-viewport depth target on the web.
 const USE_DEPTH: bool = !cfg!(target_family = "wasm");
 
@@ -174,7 +174,7 @@ pub(crate) async fn prepare_web_pipelines(
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen]
     extern "C" {
-        #[wasm_bindgen(js_namespace = window, js_name = drawpilePipeline)]
+        #[wasm_bindgen(js_namespace = window, js_name = rustcanvPipeline)]
         fn yield_task(name: &str) -> js_sys::Promise;
     }
 

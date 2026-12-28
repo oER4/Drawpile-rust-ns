@@ -13,13 +13,13 @@ import { startPresentation } from "./presentation.mjs";
 mkdirSync("results", {recursive:true});
 const out = resolve(mkdtempSync("results/isolate-"));
 console.log(out);
-const server = spawn(process.env.DRAWPILE_SERVER ?? "target/release/server", [], {
+const server = spawn(process.env.RUSTCANV_SERVER ?? "target/release/server", [], {
   cwd: fileURLToPath(new URL("../../src/web/", import.meta.url)),
-  env: {...process.env, DRAWPILE_ADDR: "127.0.0.1:0", DRAWPILE_DB: resolve(out,"test.redb")},
+  env: {...process.env, RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: resolve(out,"test.redb")},
   stdio: ["ignore","pipe","inherit"], windowsHide:true,
 });
 const viewport = {width:1280, height:800};
-const diskProfile = process.env.DRAWPILE_DISK_PROFILE === "1";
+const diskProfile = process.env.RUSTCANV_DISK_PROFILE === "1";
 const modes = process.argv.slice(2);
 if (!modes.length) modes.push("blank", "home", "metered", "fetch", "invite", "join", "prepared", "raw");
 const results = [];
@@ -33,7 +33,7 @@ try {
     try {
       const context = profile ?? await browser.newContext({viewport});
       const live = profile?.pages()[0] ?? await context.newPage();
-      if (process.env.DRAWPILE_TRACE_JOIN && process.env.DRAWPILE_PRESENT === "1") {
+      if (process.env.RUSTCANV_TRACE_JOIN && process.env.RUSTCANV_PRESENT === "1") {
         throw Error("Use one Chrome trace per run");
       }
       const newPage = () => diskProfile || mode === "tab" ? context.newPage() : browser.newPage({viewport});
@@ -93,7 +93,7 @@ try {
       await delay(1500);
       const trace = await browser.newBrowserCDPSession();
       const events = [];
-      if (process.env.DRAWPILE_TRACE_JOIN) {
+      if (process.env.RUSTCANV_TRACE_JOIN) {
         trace.on("Tracing.dataCollected", e=>events.push(...e.value));
         await trace.send("Tracing.start",{categories:"blink,cc,viz,gpu,toplevel,devtools.timeline,blink.user_timing,loading,benchmark"});
       }
@@ -106,7 +106,7 @@ try {
         Object.defineProperty(navigator, "connection", {value:{saveData:true}});
       });
       if (!["blank","tab","software"].includes(mode)) await page.goto(mode === "home" ? url : live.url());
-      if (mode === "fetch") await page.evaluate(async () => (await fetch("./drawpile_bg.wasm")).arrayBuffer().then(b=>b.byteLength));
+      if (mode === "fetch") await page.evaluate(async () => (await fetch("./rustcanv_bg.wasm")).arrayBuffer().then(b=>b.byteLength));
       if (["join","prepared","raw"].includes(mode)) {
         await page.locator("#startup button").first().click();
         await page.waitForSelector("body[data-ready]:not([data-catching-up])");
@@ -121,7 +121,7 @@ try {
       });
       if (!report.sends) throw Error("Pen sent no updates");
       if (finish) report.presentation = (await finish())();
-      if (process.env.DRAWPILE_TRACE_JOIN) {
+      if (process.env.RUSTCANV_TRACE_JOIN) {
         const done = new Promise(r=>trace.once("Tracing.tracingComplete",r));
         await trace.send("Tracing.end");
         await done;

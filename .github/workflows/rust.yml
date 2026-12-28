@@ -29,14 +29,14 @@ jobs:
       - run: node assets.mjs
         working-directory: test/web-benchmark
         env:
-          DRAWPILE_SERVER: target/debug/server
+          RUSTCANV_SERVER: target/debug/server
       - run: node hard-auth.mjs
         working-directory: test/web-benchmark
         env:
-          DRAWPILE_SERVER: target/debug/server
+          RUSTCANV_SERVER: target/debug/server
       - run: npm run rooms
         working-directory: test/web-benchmark
         env:
-          DRAWPILE_SERVER: target/debug/server
+          RUSTCANV_SERVER: target/debug/server
       - run: node image-export.mjs --ora
         working-directory: test/web-benchmark

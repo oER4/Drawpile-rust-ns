@@ -416,7 +416,7 @@ mod tests {
         let mut data = Vec::new();
         doc.write_ora(&mut data).unwrap();
         println!("128 layers, {} bytes, {:?}", data.len(), start.elapsed());
-        if let Some(path) = std::env::var_os("DRAWPILE_ORA_FIXTURE") {
+        if let Some(path) = std::env::var_os("RUSTCANV_ORA_FIXTURE") {
             std::fs::File::create_new(path)
                 .unwrap()
                 .write_all(&data)

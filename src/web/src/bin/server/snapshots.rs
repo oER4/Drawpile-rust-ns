@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Bytes, Room};
-use drawpile_web::{checkpoint, document::Document, wire};
+use rustcanv_web::{checkpoint, document::Document, wire};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, Weak},
@@ -244,7 +244,7 @@ pub async fn build(state: Arc<Mutex<Room>>, budget: Budget) {
 
 #[test]
 fn tail_covers_only_the_latest_complete_interleaved_strokes() {
-    use drawpile_web::{
+    use rustcanv_web::{
         drawing::{Brush, Sample},
         session::{Batch, Command},
     };
@@ -297,7 +297,7 @@ fn tail_covers_only_the_latest_complete_interleaved_strokes() {
 
 #[tokio::test]
 async fn snapshot_cursor_leaves_a_stroke_and_advances_after_idle() {
-    use drawpile_web::{
+    use rustcanv_web::{
         drawing::{Brush, Sample},
         session::{Batch, Command},
     };
@@ -363,7 +363,7 @@ async fn snapshot_cursor_leaves_a_stroke_and_advances_after_idle() {
 
 #[tokio::test]
 async fn oversized_refresh_keeps_an_installable_prefix_and_a_replayable_tail() {
-    use drawpile_web::session::{Batch, Command, Replica};
+    use rustcanv_web::session::{Batch, Command, Replica};
     let mut room = Room::new();
     for id in 1..=REFRESH + 1 {
         assert!(room.append(Batch {

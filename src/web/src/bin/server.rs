@@ -21,7 +21,7 @@ mod server {
         response::{IntoResponse, Response},
         routing::get,
     };
-    use drawpile_web::{
+    use rustcanv_web::{
         document::{Document, LayerChange, MAX_LAYERS},
         session::{Batch, Command},
         wire,
@@ -55,7 +55,7 @@ mod server {
 
     fn profile_ack() -> bool {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var("DRAWPILE_PROFILE_ACK").as_deref() == Ok("1"))
+        *ENABLED.get_or_init(|| std::env::var("RUSTCANV_PROFILE_ACK").as_deref() == Ok("1"))
     }
     #[derive(Clone)]
     struct Server {
@@ -456,7 +456,7 @@ mod server {
 
     #[test]
     fn permissions_are_checked_for_every_command_in_commit_order() {
-        use drawpile_web::raster::{Bucket, Raster};
+        use rustcanv_web::raster::{Bucket, Raster};
         let mut layout = Document::default();
         let batch = |client, commands| Batch {
             client,
@@ -487,12 +487,12 @@ mod server {
             Command::ChangeLayer(0, LayerChange::Visible(false)),
             Command::ChangeLayer(
                 10,
-                LayerChange::Blend(drawpile_web::document::Blend::Overlay),
+                LayerChange::Blend(rustcanv_web::document::Blend::Overlay),
             ),
             Command::LayerPoint(
                 0,
                 Default::default(),
-                drawpile_web::drawing::Sample {
+                rustcanv_web::drawing::Sample {
                     x: 1.,
                     y: 1.,
                     pressure: 1.,
@@ -596,7 +596,7 @@ mod server {
 
     #[test]
     fn room_rejects_bad_batches_and_ignores_retries() {
-        use drawpile_web::session::Command;
+        use rustcanv_web::session::Command;
         let mut room = Room::new();
         let batch = Batch {
             client: 1,
@@ -900,8 +900,18 @@ mod server {
             .await;
     }
 
+    // Existing installations must not silently switch to anonymous access
+    // or open an empty database on upgrade. Prefer the new configuration.
+    fn setting(name: &str) -> Option<std::ffi::OsString> {
+        std::env::var_os(format!("RUSTCANV_{name}"))
+            .or_else(|| std::env::var_os(format!("DRAWPILE_{name}")))
+    }
+
     pub async fn run() -> std::io::Result<()> {
-        let address = std::env::var("DRAWPILE_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
+        let address = setting("ADDR")
+            .unwrap_or_else(|| "127.0.0.1:8080".into())
+            .into_string()
+            .map_err(|_| std::io::Error::other("invalid RUSTCANV_ADDR"))?;
         // Both workspace and package launches must see the same existing rooms.
         // A standalone installation keeps dist/ and data/ in the working directory.
         let package = std::path::Path::new("src/web");
@@ -917,14 +927,14 @@ mod server {
         } else {
             asset(&dist, "index.html", "text/html; charset=utf-8")?
         };
-        let path = std::env::var_os("DRAWPILE_DB")
+        let path = setting("DB")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.join("data/rooms.redb"));
         let app = Router::new()
             .route("/", index)
             .route(
-                "/drawpile.js",
-                asset(&dist, "drawpile.js", "text/javascript")?,
+                "/rustcanv.js",
+                asset(&dist, "rustcanv.js", "text/javascript")?,
             )
             .route(
                 "/history.js",
@@ -935,8 +945,8 @@ mod server {
                 asset(&dist, "export-worker.js", "text/javascript")?,
             )
             .route(
-                "/drawpile_bg.wasm",
-                asset(&dist, "drawpile_bg.wasm", "application/wasm")?,
+                "/rustcanv_bg.wasm",
+                asset(&dist, "rustcanv_bg.wasm", "application/wasm")?,
             )
             .route("/ws/{room}", get(upgrade))
             .with_state(Server {

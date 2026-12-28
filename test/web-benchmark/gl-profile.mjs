@@ -18,7 +18,7 @@ export function profileWebGL({ period = 31, split = false, alpha } = {}) {
   const times = [], timings = [];
   let frames = 0, start, bound, encoded;
   const commands = [];
-  window.drawpileCommandPhase = phase => {
+  window.rustcanvCommandPhase = phase => {
     if (phase === 0) frames++;
     if (frames % period) return;
     const now = performance.now();

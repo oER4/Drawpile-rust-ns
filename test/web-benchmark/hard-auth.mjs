@@ -13,9 +13,9 @@ mkdirSync("results", { recursive: true });
 const database = resolve(mkdtempSync("results/auth-"), "test.redb");
 let server, backend, browser, member;
 async function start(mode) {
-  server = spawn(process.env.DRAWPILE_SERVER || "target/native/debug/server", [], {
+  server = spawn(process.env.RUSTCANV_SERVER || "target/native/debug/server", [], {
     cwd, windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
-    env: { ...process.env, DRAWPILE_AUTH: mode, DRAWPILE_ADDR: "127.0.0.1:0", DRAWPILE_DB: database },
+    env: { ...process.env, RUSTCANV_AUTH: mode, RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: database },
   });
   const [line] = await once(server.stdout, "data", { signal: AbortSignal.timeout(10000) });
   backend = line.toString().trim();
@@ -92,6 +92,7 @@ async function pageFor(name, url) {
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>' });
   });
   const response = await page.goto(url + "/?room=test");
+  assert.equal(await page.title(), "rustcanv");
   assert.equal(response.headers()["cache-control"], "private, no-store");
   assert.equal(await page.locator("#account-name").textContent(), "@" + name);
   if (name === "Bob") assert.equal(await page.locator("#avatar").textContent(), "B");
@@ -134,7 +135,7 @@ async function probe(page, hello, editAs) {
 
 try {
   await start("hard");
-  for (const path of ["/?user=Alice", "/drawpile.js", "/drawpile_bg.wasm", "/history.js", "/export-worker.js"]) {
+  for (const path of ["/?user=Alice", "/rustcanv.js", "/rustcanv_bg.wasm", "/history.js", "/export-worker.js"]) {
     assert.equal((await fetch(backend + path)).status, 401);
   }
   await denied({}, 401);
@@ -151,7 +152,7 @@ try {
   const [owner, base] = await identity;
   assert.equal(owner, base);
   await alice.waitForSelector("body[data-ready]:not([data-catching-up])");
-  assert.equal(await alice.evaluate(() => sessionStorage.getItem("drawpile-member:test")), null);
+  assert.equal(await alice.evaluate(() => sessionStorage.getItem("rustcanv-member:test")), null);
   assert.equal((await probe(alice, "traq:Alice_1")).code, 4009);
   const echo = (await ws).waitForEvent("framereceived");
   await alice.mouse.click(450, 320);

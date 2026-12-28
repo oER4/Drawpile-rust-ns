@@ -16,10 +16,10 @@ impl ExportFormat {
     pub(super) fn filename(self) -> &'static str {
         match self {
             Self::Project => "drawing.dpr",
-            Self::Png => "drawpile.png",
-            Self::Jpeg(_) => "drawpile.jpg",
-            Self::Webp => "drawpile.webp",
-            Self::Ora => "drawpile.ora",
+            Self::Png => "rustcanv.png",
+            Self::Jpeg(_) => "rustcanv.jpg",
+            Self::Webp => "rustcanv.webp",
+            Self::Ora => "rustcanv.ora",
         }
     }
 

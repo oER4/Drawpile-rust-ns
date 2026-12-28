@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Published, Room};
-use drawpile_web::{session::Batch, wire};
 use lz4_flex::block;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use rustcanv_web::{session::Batch, wire};
 use std::{io, path::Path, sync::Arc};
 
 const LOG: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("room_log");
@@ -103,7 +103,7 @@ fn legacy_json_and_binary_records_preserve_the_same_stroke() {
     let batch = Batch {
         client: 7,
         id: 3,
-        commands: vec![drawpile_web::session::Command::End],
+        commands: vec![rustcanv_web::session::Command::End],
     };
     let encoded = wire::encode_batch(&batch);
     let mut record = vec![BINARY];
@@ -123,15 +123,15 @@ pub struct RoomLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drawpile_web::session::Command;
+    use rustcanv_web::session::Command;
 
     // File sizes alone include redb's unused capacity. Inspect completed
     // benchmark databases offline without acquiring a writer or logging edits.
     #[test]
-    #[ignore = "requires DRAWPILE_BENCH_DBS with completed load runs"]
+    #[ignore = "requires RUSTCANV_BENCH_DBS with completed load runs"]
     fn room_log_stats() -> Result<(), Box<dyn std::error::Error>> {
         use redb::{ReadableTableMetadata, StorageBackend, backends::InMemoryBackend};
-        let paths = std::env::var_os("DRAWPILE_BENCH_DBS").ok_or("missing DRAWPILE_BENCH_DBS")?;
+        let paths = std::env::var_os("RUSTCANV_BENCH_DBS").ok_or("missing RUSTCANV_BENCH_DBS")?;
         for path in std::env::split_paths(&paths) {
             // The harness stops the server process after the last commit.
             // Let redb recover its allocator on a private copy if needed.

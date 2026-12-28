@@ -7,23 +7,23 @@ import { createFrameClock } from "./frame-clock.mjs";
 
 const cwd = fileURLToPath(new URL(".", import.meta.url));
 execFileSync("wasm-pack", [
-  "build", "--release", "--target", "web", "--out-dir", "dist", "--out-name", "drawpile",
+  "build", "--release", "--target", "web", "--out-dir", "dist", "--out-name", "rustcanv",
   "--no-opt", "--no-pack", "--no-typescript", ".", "--locked",
 ], { cwd, stdio: "inherit", env: { ...process.env, RUSTUP_TOOLCHAIN: "1.100.1" } });
 // Route the paired web-sys imports through a private clock. Fail the build
 // if a wasm-bindgen update changes either call site.
-const glue = new URL("dist/drawpile.js", import.meta.url);
+const glue = new URL("dist/rustcanv.js", import.meta.url);
 let source = readFileSync(glue, "utf8");
 for (const op of ["request", "cancel"]) {
   const call = `arg0.${op}AnimationFrame(arg1)`;
   if (source.split(call).length !== 2) throw Error("Unexpected WASM binding for " + call);
-  source = source.replace(call, `drawpileFrames.${op}(arg0, arg1)`);
+  source = source.replace(call, `rustcanvFrames.${op}(arg0, arg1)`);
 }
-writeFileSync(glue, `${source}\nconst drawpileFrames = (${createFrameClock})();\n`);
+writeFileSync(glue, `${source}\nconst rustcanvFrames = (${createFrameClock})();\n`);
 for (const name of ["index.html", "export-worker.js", "history.js"]) {
   copyFileSync(new URL(name, import.meta.url), new URL("dist/" + name, import.meta.url));
 }
-for (const name of ["drawpile.js", "drawpile_bg.wasm", "export-worker.js", "history.js"]) {
+for (const name of ["rustcanv.js", "rustcanv_bg.wasm", "export-worker.js", "history.js"]) {
   const file = new URL("dist/" + name, import.meta.url);
   writeFileSync(new URL("dist/" + name + ".gz", import.meta.url), gzipSync(readFileSync(file)));
 }

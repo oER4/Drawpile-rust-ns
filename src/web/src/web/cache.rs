@@ -8,13 +8,13 @@ use web_sys::{Cache, ReadableStream, ReadableStreamDefaultController, Response, 
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = window, js_name = drawpileExpireCheckpoint)]
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvExpireCheckpoint)]
     fn expire_checkpoint(cache: &Cache, key: &str, saved: f64, ttl: f64);
-    #[wasm_bindgen(js_namespace = window, js_name = drawpilePutCheckpoint)]
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvPutCheckpoint)]
     fn put_checkpoint(cache: &Cache, key: &str, response: Response) -> js_sys::Promise;
-    #[wasm_bindgen(catch, js_namespace = window, js_name = drawpileCheckpointResponse)]
+    #[wasm_bindgen(catch, js_namespace = window, js_name = rustcanvCheckpointResponse)]
     fn checkpoint_response(stream: ReadableStream) -> Result<Response, JsValue>;
-    #[wasm_bindgen(js_namespace = window, js_name = drawpileReadCheckpoint)]
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvReadCheckpoint)]
     fn read_checkpoint(
         response: Response,
         lengths: &Array,
@@ -22,8 +22,8 @@ extern "C" {
     ) -> js_sys::Promise;
 }
 
-const CACHE: &str = "drawpile-checkpoint-v18";
-const ENTRY: &str = "/.drawpile/last-checkpoint";
+const CACHE: &str = "rustcanv-checkpoint-v18";
+const ENTRY: &str = "/.rustcanv/last-checkpoint";
 const MAX_AGE_MS: f64 = 15. * 60. * 1000.;
 
 async fn open() -> Result<Cache, JsValue> {
@@ -39,15 +39,15 @@ pub async fn load(room: &str) -> Option<Incoming> {
         .dyn_into::<Response>()
         .ok()?;
     let headers = response.headers();
-    let time: f64 = headers.get("x-drawpile-time").ok()??.parse().ok()?;
+    let time: f64 = headers.get("x-rustcanv-time").ok()??.parse().ok()?;
     expire_checkpoint(&cache, ENTRY, time, MAX_AGE_MS);
     if !(0.0..MAX_AGE_MS).contains(&(Date::now() - time)) {
         return None;
     }
-    if headers.get("x-drawpile-room").ok()?? != room {
+    if headers.get("x-rustcanv-room").ok()?? != room {
         return None;
     }
-    let lengths = headers.get("x-drawpile-parts").ok()??;
+    let lengths = headers.get("x-rustcanv-parts").ok()??;
     let sizes = Array::new();
     let mut remaining = MAX_BYTES;
     for length in lengths.split(',') {
@@ -110,15 +110,15 @@ pub async fn save(room: String, parts: Array) -> Result<(), JsValue> {
     let stream = ReadableStream::new_with_underlying_source(&source)?;
     let response = checkpoint_response(stream)?;
     let headers = response.headers();
-    headers.set("x-drawpile-parts", &lengths)?;
-    headers.set("x-drawpile-room", &room)?;
+    headers.set("x-rustcanv-parts", &lengths)?;
+    headers.set("x-rustcanv-room", &room)?;
     let saved = Date::now();
-    headers.set("x-drawpile-time", &saved.to_string())?;
+    headers.set("x-rustcanv-time", &saved.to_string())?;
     JsFuture::from(put_checkpoint(&cache, ENTRY, response)).await?;
     expire_checkpoint(&cache, ENTRY, saved, MAX_AGE_MS);
     // A successful v18 save supersedes prior formats on this origin.
     if let Ok(caches) = web_sys::window().unwrap().caches() {
-        for stale in ["drawpile-checkpoint-v16", "drawpile-checkpoint-v17"] {
+        for stale in ["rustcanv-checkpoint-v16", "rustcanv-checkpoint-v17"] {
             let _ = JsFuture::from(caches.delete(stale)).await;
         }
     }

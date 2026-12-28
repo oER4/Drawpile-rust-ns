@@ -85,15 +85,15 @@ const dist = new URL("./dist/", import.meta.url);
 assert(readFileSync(new URL("index.html", dist)).equals(readFileSync(new URL("./index.html", import.meta.url))),
   "Rebuild the startup page before measuring renderer selection");
 const binaries = readdirSync(dist).filter(name => /\.wasm(?:\.gz)?$/i.test(name)).sort();
-assert.deepEqual(binaries, ["drawpile_bg.wasm", "drawpile_bg.wasm.gz"]);
-const wasm = readFileSync(new URL("drawpile_bg.wasm", dist));
-assert(wasm.equals(gunzipSync(readFileSync(new URL("drawpile_bg.wasm.gz", dist)))));
-const glue = readFileSync(new URL("drawpile.js", dist));
-assert(glue.includes(createFrameClock.toString()) && glue.includes("drawpileFrames.request(")
-  && glue.includes("drawpileFrames.cancel("), "Rebuild the WASM bindings with the current frame clock");
-assert(glue.equals(gunzipSync(readFileSync(new URL("drawpile.js.gz", dist)))));
+assert.deepEqual(binaries, ["rustcanv_bg.wasm", "rustcanv_bg.wasm.gz"]);
+const wasm = readFileSync(new URL("rustcanv_bg.wasm", dist));
+assert(wasm.equals(gunzipSync(readFileSync(new URL("rustcanv_bg.wasm.gz", dist)))));
+const glue = readFileSync(new URL("rustcanv.js", dist));
+assert(glue.includes(createFrameClock.toString()) && glue.includes("rustcanvFrames.request(")
+  && glue.includes("rustcanvFrames.cancel("), "Rebuild the WASM bindings with the current frame clock");
+assert(glue.equals(gunzipSync(readFileSync(new URL("rustcanv.js.gz", dist)))));
 const mod = new WebAssembly.Module(wasm);
-assert.deepEqual([...new Set(WebAssembly.Module.imports(mod).map(entry => entry.module))], ["./drawpile_bg.js"]);
+assert.deepEqual([...new Set(WebAssembly.Module.imports(mod).map(entry => entry.module))], ["./rustcanv_bg.js"]);
 for (const name of ["start", "encode_image", "history_buffer_bytes", "history_allocated_bytes", "history_offloaded_bytes", "history_restored_blocks"]) {
   assert(WebAssembly.Module.exports(mod).some(entry => entry.name === name && entry.kind === "function"), name);
 }

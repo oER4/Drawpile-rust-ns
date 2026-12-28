@@ -163,12 +163,19 @@ impl Drop for Socket {
 fn room_key(room: &str) -> String {
     let window = web_sys::window().unwrap();
     let storage = window.session_storage().ok().flatten();
-    let entry = format!("drawpile-member:{room}");
-    if let Some(key) = storage
-        .as_ref()
-        .and_then(|store| store.get_item(&entry).ok().flatten())
-    {
-        return key;
+    let entry = format!("rustcanv-member:{room}");
+    if let Some(store) = &storage {
+        if let Ok(Some(key)) = store.get_item(&entry) {
+            return key;
+        }
+        // A reload in the same tab must retain ownership of anonymous layers.
+        let previous = format!("drawpile-member:{room}");
+        if let Ok(Some(key)) = store.get_item(&previous) {
+            if store.set_item(&entry, &key).is_ok() {
+                let _ = store.remove_item(&previous);
+            }
+            return key;
+        }
     }
     let mut bytes = [0; 32];
     window

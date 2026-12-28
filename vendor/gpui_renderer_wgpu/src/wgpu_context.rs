@@ -1,4 +1,4 @@
-// Modified for Drawpile Web: prepare pipelines on the asynchronously acquired device.
+// Modified for rustcanv: prepare pipelines on the asynchronously acquired device.
 #[cfg(not(target_family = "wasm"))]
 use crate::{WgpuRenderer, WgpuSurfaceConfig};
 #[cfg(not(target_family = "wasm"))]

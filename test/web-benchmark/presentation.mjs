@@ -59,7 +59,7 @@ export function presentation({start,samples,trailing}, frames, events) {
 }
 
 export async function startPresentation(page) {
-  if (process.env.DRAWPILE_PRESENT !== "1") return;
+  if (process.env.RUSTCANV_PRESENT !== "1") return;
   const session = await page.context().newCDPSession(page);
   const events = [], frames = [];
   session.on("Tracing.dataCollected", ({value}) => {

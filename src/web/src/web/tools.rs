@@ -441,7 +441,7 @@ impl std::io::Read for BrowserFile {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = window, js_name = drawpileYield)]
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvYield)]
     pub(super) fn yield_to_browser() -> js_sys::Promise;
 }
 

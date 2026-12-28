@@ -1,4 +1,4 @@
-// Modified for Drawpile Web: reuse canvas slots and upload only changed pixels.
+// Modified for rustcanv: reuse canvas slots and upload only changed pixels.
 use anyhow::{Context as _, Result};
 use etagere::{AtlasAllocator, size2};
 use gpui::{

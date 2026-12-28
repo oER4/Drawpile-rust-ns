@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Cache Storage may be memory backed. Compress the checkpoint as it drains
 // and keep accepting uncompressed entries from older clients.
-const codecHeader = "x-drawpile-codec";
+const codecHeader = "x-rustcanv-codec";
 // Timer callbacks can run late in hidden tabs. Serialize the conditional
 // delete with replacement writes, and always recheck the current entry.
-const checkpointLock = "drawpile-checkpoint-v18";
+const checkpointLock = "rustcanv-checkpoint-v18";
 let expiry;
-window.drawpileExpireCheckpoint = (cache, key, saved, ttl) => {
+window.rustcanvExpireCheckpoint = (cache, key, saved, ttl) => {
   if (!navigator.locks) return;
   const delay = saved + ttl - Date.now();
   if (!Number.isFinite(delay) || delay > ttl) return;
@@ -15,20 +15,20 @@ window.drawpileExpireCheckpoint = (cache, key, saved, ttl) => {
     navigator.locks.request(checkpointLock, async () => {
       const current = await cache.match(key);
       if (!current) return;
-      const time = Number(current.headers.get("x-drawpile-time"));
+      const time = Number(current.headers.get("x-rustcanv-time"));
       if (Date.now() - time >= ttl) await cache.delete(key);
-      else window.drawpileExpireCheckpoint(cache, key, time, ttl);
+      else window.rustcanvExpireCheckpoint(cache, key, time, ttl);
     }).catch(() => {});
   }, Math.max(0, delay));
 };
 
-window.drawpilePutCheckpoint = async (cache, key, response) => {
+window.rustcanvPutCheckpoint = async (cache, key, response) => {
   const save = () => cache.put(key, response);
   if (navigator.locks) await navigator.locks.request(checkpointLock, save);
   else await save();
 };
 
-window.drawpileCheckpointResponse = stream => {
+window.rustcanvCheckpointResponse = stream => {
   if (!window.CompressionStream || !window.DecompressionStream) return new Response(stream);
   // A stream can drain a whole snapshot in a chain of microtasks. Let
   // queued WebSocket input and presentation run between compression bursts.
@@ -36,7 +36,7 @@ window.drawpileCheckpointResponse = stream => {
   const paced = stream.pipeThrough(new TransformStream({
     async transform(chunk, controller) {
       if (performance.now() >= deadline) {
-        await window.drawpileYield();
+        await window.rustcanvYield();
         deadline = performance.now() + 3;
       }
       controller.enqueue(chunk);
@@ -49,7 +49,7 @@ window.drawpileCheckpointResponse = stream => {
 
 // Rust bounds the sum and count before we allocate. Only hand over complete
 // packets, never an oversized backing buffer shared with subsequent layers.
-window.drawpileReadCheckpoint = async (response, lengths, accept) => {
+window.rustcanvReadCheckpoint = async (response, lengths, accept) => {
   const codec = response.headers.get(codecHeader);
   if (codec !== null && codec !== "deflate") throw Error("Unknown checkpoint encoding");
   const stream = codec ? response.body.pipeThrough(new DecompressionStream(codec)) : response.body;
@@ -72,7 +72,7 @@ window.drawpileReadCheckpoint = async (response, lengths, accept) => {
           packet = undefined;
           offset = 0;
           if (index < lengths.length && performance.now() >= deadline) {
-            await window.drawpileYield();
+            await window.rustcanvYield();
             deadline = performance.now() + 4;
           }
         }
@@ -86,7 +86,7 @@ window.drawpileReadCheckpoint = async (response, lengths, accept) => {
 
 // Scratch space for a single connected replica. The server remains the
 // authoritative copy. Never share uncommitted edits or identities across tabs.
-const prefix = "drawpile-scratch-v1-";
+const prefix = "rustcanv-scratch-v1-";
 let database, name, failed = false;
 const request = operation => new Promise((resolve, reject) => {
   operation.onsuccess = () => resolve(operation.result);
@@ -189,7 +189,7 @@ async function decode(record, bytes) {
 }
 
 const directory = new Map();
-window.drawpileStorePages = async (ids, pages) => {
+window.rustcanvStorePages = async (ids, pages) => {
   if (failed) return false;
   try {
     const groups = [];
@@ -218,7 +218,7 @@ window.drawpileStorePages = async (ids, pages) => {
     return false;
   }
 };
-window.drawpileLoadPages = async ids => {
+window.rustcanvLoadPages = async ids => {
   const parts = ids.map(id => directory.get(id));
   const requests = new Map();
   await transaction("readonly", store => {
@@ -231,7 +231,7 @@ window.drawpileLoadPages = async ids => {
   return parts.map(({group, slot}) => decoded.get(group)[slot]);
 };
 let discarded = [];
-window.drawpileDropPage = id => {
+window.rustcanvDropPage = id => {
   const entry = directory.get(id);
   if (!directory.delete(id) || --entry.group.refs) return;
   if (discarded.push(entry.group.key) === 1) setTimeout(() => {

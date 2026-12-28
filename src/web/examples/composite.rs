@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Cost of repainting a single contested 64px tile after a layer change.
 //! Keep the modes common to older revisions for A/B runs.
-use drawpile_web::{
+use rustcanv_web::{
     document::{Blend, Document, LayerChange},
     drawing::{Brush, Sample},
 };

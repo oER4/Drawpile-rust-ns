@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Drawpile Web · Rust</title>
+  <title>rustcanv</title>
   <link rel="icon" href="data:,">
   <style>
     html, body { margin: 0; height: 100%; background: #25282d; color: white; }
@@ -68,26 +68,26 @@
     const tasks = new MessageChannel();
     const pending = [];
     tasks.port1.onmessage = () => pending.shift()();
-    window.drawpileYield = () => new Promise(resolve => {
+    window.rustcanvYield = () => new Promise(resolve => {
       pending.push(resolve);
       tasks.port2.postMessage(null);
     });
-    window.drawpilePipeline = name => {
-      if (name === "shaders") performance.mark("drawpile-device-ready");
-      performance.mark("drawpile-pipeline-" + name);
-      return window.drawpileYield();
+    window.rustcanvPipeline = name => {
+      if (name === "shaders") performance.mark("rustcanv-device-ready");
+      performance.mark("rustcanv-pipeline-" + name);
+      return window.rustcanvYield();
     };
     // Resume in a task *after* a paint opportunity, not in an rAF microtask.
     // Hidden tabs may not receive rAF at all.
-    window.drawpilePaintPhase = async phase => {
-      performance.mark("drawpile-" + phase);
+    window.rustcanvPaintPhase = async phase => {
+      performance.mark("rustcanv-" + phase);
       if (!document.hidden) await new Promise(resolve => {
         const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
         const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 48);
       });
-      await window.drawpileYield();
+      await window.rustcanvYield();
     };
-    window.drawpileEncode = async (module, pixels, mime, quality, width, height) => {
+    window.rustcanvEncode = async (module, pixels, mime, quality, width, height) => {
       const worker = new Worker("./export-worker.js", {type: "module"});
       let timer;
       try {
@@ -114,7 +114,7 @@
     const requested = url.searchParams.get("renderer");
     renderer.value = ["webgl2", "auto"].includes(requested) ? requested : "room";
     async function loadRuntime() {
-      const [api, response] = await Promise.all([import("./drawpile.js"), fetch("./drawpile_bg.wasm")]);
+      const [api, response] = await Promise.all([import("./rustcanv.js"), fetch("./rustcanv_bg.wasm")]);
       if (!response.ok) throw new Error("WASM request failed (" + response.status + ")");
       return { api, wasm: await api.default({ module_or_path: response }) };
     }
@@ -147,7 +147,7 @@
       try {
         const { api, wasm } = (await prepared) ?? await loadRuntime();
         const { start, history_buffer_bytes, history_allocated_bytes } = api;
-        performance.mark("drawpile-runtime-ready");
+        performance.mark("rustcanv-runtime-ready");
         window.benchmarkMemory = wasm.memory;
         window.benchmarkHistoryBytes = history_buffer_bytes;
         window.benchmarkHistoryAllocated = history_allocated_bytes;
@@ -168,7 +168,7 @@
         });
         launch.observe(document.body, {childList: true, attributes: true, attributeFilter: ["data-ready"]});
         launch.observe(failure, {attributes: true, attributeFilter: ["hidden"]});
-        await window.drawpilePaintPhase("launch");
+        await window.rustcanvPaintPhase("launch");
         start(webgl2);
       } catch (error) {
         startup.textContent = String(error);

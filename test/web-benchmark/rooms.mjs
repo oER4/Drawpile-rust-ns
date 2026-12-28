@@ -18,8 +18,8 @@ mkdirSync("results", { recursive: true });
 const database = resolve(mkdtempSync("results/rooms-"), "test.redb");
 let server;
 async function startServer() {
-  server = spawn(process.env.DRAWPILE_SERVER || "target/native/debug/" + binary, [], {
-    cwd: dir, env: { ...process.env, DRAWPILE_ADDR: "127.0.0.1:0", DRAWPILE_DB: database },
+  server = spawn(process.env.RUSTCANV_SERVER || "target/native/debug/" + binary, [], {
+    cwd: dir, env: { ...process.env, RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: database },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const [stdout] = await Promise.race([
@@ -113,10 +113,10 @@ async function open(url, create = false, renderer = null) {
   await page.waitForSelector("body[data-ready]");
   if (create) {
     const steps = await page.evaluate(() => performance.getEntriesByType("mark")
-      .map(e => e.name).filter(name => name.startsWith("drawpile-pipeline")));
-    assert.equal(steps.at(-1), "drawpile-pipelines-ready");
-    assert.equal(steps.filter(name => name === "drawpile-pipeline-path_tiles").length, 1);
-    assert(!steps.includes("drawpile-pipeline-surfaces"));
+      .map(e => e.name).filter(name => name.startsWith("rustcanv-pipeline")));
+    assert.equal(steps.at(-1), "rustcanv-pipelines-ready");
+    assert.equal(steps.filter(name => name === "rustcanv-pipeline-path_tiles").length, 1);
+    assert(!steps.includes("rustcanv-pipeline-surfaces"));
   }
   return state;
 }
@@ -259,7 +259,7 @@ async function exerciseRenderer(url, room, first, second) {
   });
   await unavailable.goto(first.page.url());
   await unavailable.waitForFunction(() => performance.getEntriesByType("resource")
-    .some(e => e.name.endsWith("/drawpile_bg.wasm")));
+    .some(e => e.name.endsWith("/rustcanv_bg.wasm")));
   assert.equal(await unavailable.locator("canvas").count(), 0);
   assert.equal(await unavailable.locator("#renderer").inputValue(), "webgl2");
   await unavailable.locator("#startup button").click();
@@ -279,10 +279,10 @@ async function exerciseRenderer(url, room, first, second) {
   const requests = [];
   metered.on("request", req => requests.push(new URL(req.url()).pathname));
   await metered.goto(room);
-  assert(!requests.includes("/drawpile_bg.wasm"), "respect data saver before Join");
+  assert(!requests.includes("/rustcanv_bg.wasm"), "respect data saver before Join");
   await metered.locator("#startup button").click();
   await metered.waitForSelector("body[data-ready]:not([data-catching-up])");
-  assert.equal(requests.filter(path => path === "/drawpile_bg.wasm").length, 1);
+  assert.equal(requests.filter(path => path === "/rustcanv_bg.wasm").length, 1);
   await metered.close();
   console.log("WebGL2 selection, renderer-independent invite, mixed drawing, undo and retry passed");
 }
@@ -521,7 +521,7 @@ async function exerciseRooms(url, room, first, second) {
     const exported = picture.page.waitForEvent("download");
     await picture.page.keyboard.press("Enter");
     const file = await exported;
-    assert.equal(file.suggestedFilename(), "drawpile." + extension);
+    assert.equal(file.suggestedFilename(), "rustcanv." + extension);
     const encoded = [];
     for await (const part of await file.createReadStream()) encoded.push(part);
     const bytes = Buffer.concat(encoded);

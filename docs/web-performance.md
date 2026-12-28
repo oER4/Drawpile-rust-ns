@@ -30,10 +30,10 @@ Set-Location src/web
 cargo +1.100.1 build --release --locked --bin server --target-dir target/soak
 node build.mjs
 Set-Location ../../test/web-benchmark
-$env:DRAWPILE_SERVER = "target/soak/release/server.exe"
-$env:DRAWPILE_LOAD_UNDO = "1"
-$env:DRAWPILE_LOAD_PATTERN = "sketch"
-$env:DRAWPILE_LOAD_CYCLES = "30"
+$env:RUSTCANV_SERVER = "target/soak/release/server.exe"
+$env:RUSTCANV_LOAD_UNDO = "1"
+$env:RUSTCANV_LOAD_PATTERN = "sketch"
+$env:RUSTCANV_LOAD_CYCLES = "30"
 node load.mjs 128
 ```
 
@@ -42,16 +42,16 @@ node load.mjs 128
 87Qd5b と同じ30分間の負荷にする場合は、上のサーバーと Web のビルドを済ませ、`test/web-benchmark` で次の設定を使う。1サイクルは18秒になる。実行時の配布物は ee73bc9cc 時点。後から追加した ORA 出力、100%表示やフレーム間隔の件数取得は含まない。
 
 ```powershell
-$env:DRAWPILE_SERVER = "target/soak/release/server.exe"
-$env:DRAWPILE_LOAD_PATTERN = "sketch"
-$env:DRAWPILE_LOAD_UNDO = "1"
-$env:DRAWPILE_LOAD_PEN = "1"
-$env:DRAWPILE_LOAD_INTERVAL_MS = "300"
-$env:DRAWPILE_LOAD_CYCLES = "100"
-$env:DRAWPILE_LOAD_GRAPHICS = "select-webgl2"
-$env:DRAWPILE_LOAD_JOIN_GRAPHICS = "select-webgl2"
-$env:DRAWPILE_LOAD_JOIN_PROCESS = "shared"
-$env:DRAWPILE_LOAD_JOIN_SECONDS = "1200"
+$env:RUSTCANV_SERVER = "target/soak/release/server.exe"
+$env:RUSTCANV_LOAD_PATTERN = "sketch"
+$env:RUSTCANV_LOAD_UNDO = "1"
+$env:RUSTCANV_LOAD_PEN = "1"
+$env:RUSTCANV_LOAD_INTERVAL_MS = "300"
+$env:RUSTCANV_LOAD_CYCLES = "100"
+$env:RUSTCANV_LOAD_GRAPHICS = "select-webgl2"
+$env:RUSTCANV_LOAD_JOIN_GRAPHICS = "select-webgl2"
+$env:RUSTCANV_LOAD_JOIN_PROCESS = "shared"
+$env:RUSTCANV_LOAD_JOIN_SECONDS = "1200"
 node load.mjs 128
 ```
 
@@ -91,7 +91,7 @@ Ryzen 7 5700X、Chrome 159.0.8154.113。3分間で230,918バッチ、1,381,680�
 
 ### 10分間の連続試験
 
-`DRAWPILE_LOAD_CYCLES=100` で769,428バッチ、4,605,600点。ACK p95 は15.4 ms、フレーム間隔 p99 は16.98 ms。受信処理 p95 は Undo 0.91 ms、Redo 1.12 ms、変形29.46 ms。最長の受信処理は変形を含む155.82 msだった。同じマシンで一部の時間帯にビルドや別の統合テストが重なったため、最大値の原因は切り分けが必要。
+`RUSTCANV_LOAD_CYCLES=100` で769,428バッチ、4,605,600点。ACK p95 は15.4 ms、フレーム間隔 p99 は16.98 ms。受信処理 p95 は Undo 0.91 ms、Redo 1.12 ms、変形29.46 ms。最長の受信処理は変形を含む155.82 msだった。同じマシンで一部の時間帯にビルドや別の統合テストが重なったため、最大値の原因は切り分けが必要。
 
 | 経過（分） | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -101,7 +101,7 @@ Ryzen 7 5700X、Chrome 159.0.8154.113。3分間で230,918バッチ、1,381,680�
 
 ### Chrome からも描画する試験
 
-`DRAWPILE_LOAD_PEN=1` を追加。128人の送信と編集専用の1接続に加え、観測ページでもフレームごとに合成ペン入力を発生させる。入力処理時間はイベント送出から同期ハンドラーの完了までで、描画表示までの遅延は含まない。
+`RUSTCANV_LOAD_PEN=1` を追加。128人の送信と編集専用の1接続に加え、観測ページでもフレームごとに合成ペン入力を発生させる。入力処理時間はイベント送出から同期ハンドラーの完了までで、描画表示までの遅延は含まない。
 
 | 結果ID | 秒 | Chrome 入力点数 | 入力処理 p95 ms | フレーム間隔 p95 / 最大 ms | 長いタスク | WASM MB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -560,7 +560,7 @@ e4e4c3cfd の配布物で、128人が個人レイヤーに毎秒60点、別接�
 
 全条件で長いタスク0件、100 ms以上の ACK 0件、参加者の最終 PNG 一致。両方 WebGL2 にするとフレーム間隔の最大値は約81%短くなったが、約100 msの停止は残る。片方だけ切り替えても同じ効果は得られなかった。各1回のヘッドレス Chrome の値で、端末ごとの GPU 性能や通常の別端末からの参加への効果は未確認。既定の描画方式は維持した。
 
-再現時は `DRAWPILE_LOAD_GRAPHICS` を既存ページ、`DRAWPILE_LOAD_JOIN_GRAPHICS` を途中参加ページに指定する。どちらも `auto` または `select-webgl2`。後者はブラウザの機能を制限せずに起動画面の選択欄を操作する。
+再現時は `RUSTCANV_LOAD_GRAPHICS` を既存ページ、`RUSTCANV_LOAD_JOIN_GRAPHICS` を途中参加ページに指定する。どちらも `auto` または `select-webgl2`。後者はブラウザの機能を制限せずに起動画面の選択欄を操作する。
 
 ## 128レイヤーの OpenRaster 書き出し
 
@@ -618,7 +618,7 @@ v15（1nqSMG）の終了後の初回参加2.90秒、再参加2.48秒からは短
 
 ## 最終配布物での高頻度入力と描画中の参加（ropy5h）
 
-ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集計を加えて確認した。30分試験の再現手順から `DRAWPILE_LOAD_INTERVAL_MS=100`、`DRAWPILE_LOAD_CYCLES=20`、`DRAWPILE_LOAD_JOIN_SECONDS=90` に変更。128人が毎秒60点のペースで2分間描画し、90秒時点に同じ Chrome の別コンテキストで参加。全員の個人レイヤー、追加の複合編集と Chrome のペン入力を有効にした。
+ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集計を加えて確認した。30分試験の再現手順から `RUSTCANV_LOAD_INTERVAL_MS=100`、`RUSTCANV_LOAD_CYCLES=20`、`RUSTCANV_LOAD_JOIN_SECONDS=90` に変更。128人が毎秒60点のペースで2分間描画し、90秒時点に同じ Chrome の別コンテキストで参加。全員の個人レイヤー、追加の複合編集と Chrome のペン入力を有効にした。
 
 - 模擬入力921,120点、Chrome のペン7,188点、合計157,823バッチ。全接続の履歴と3画面の最終 PNG が一致した。ACK 153,862件の p95 10.71 ms、最大28.29 ms。
 - 既存画面のフレーム間隔は p95 16.90 ms、p99 16.98 ms、最大49.94 ms。全7,195件中、25 ms以上は4件、50 ms以上は0件。4件はすべて追加参加中の65件に含まれた。実際の rAF 呼び出し間隔は最大59.8 ms。Undo / Redo 各60回の受信処理 p95 は1.16 / 0.74 ms、変形40回は1.94 ms、結合20回は1.31 ms。
@@ -666,7 +666,7 @@ ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集�
 
 ### 同じ30分ルームの復元と再保存
 
-`DRAWPILE_REPLAY_SOURCE=load-IUMIPZ` と `DRAWPILE_REPLAY_PROJECT=1` を指定し、`test/web-benchmark` から `node load.mjs 128` を実行。保存済みの DB を複製して使用。終了後の追加編集を含む827,021バッチが対象。以下は継続描画を再度30分行った結果とは区別する。
+`RUSTCANV_REPLAY_SOURCE=load-IUMIPZ` と `RUSTCANV_REPLAY_PROJECT=1` を指定し、`test/web-benchmark` から `node load.mjs 128` を実行。保存済みの DB を複製して使用。終了後の追加編集を含む827,021バッチが対象。以下は継続描画を再度30分行った結果とは区別する。
 
 | v17 復元経路 | 表示まで | 転送 MB | WASM MB | 外部履歴 MB | 起動中の最大間隔 ms | 最初の受信以降の最大間隔 ms |
 |---|---:|---:|---:|---:|---:|---:|
@@ -712,7 +712,7 @@ ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集�
 
 ## v17 と v18 の30分比較
 
-`JqA1C2` は v17 の配布物（`fe67c1a3c` 相当）に Chrome のプロセス計測を加えたもの。`T9OcNW` は v18 の `86cef1e5d`。Windows、Ryzen 7 5700X、Chrome 159.0.8154.113、Node 24.13.0。上の87Qd5bの30分設定で `DRAWPILE_LOAD_GRAPHICS` と `DRAWPILE_LOAD_JOIN_GRAPHICS` を両方 `default` にする。いずれも WebGL2 で動いた。実測ではサーバーを `target/browser/release/server.exe` にビルドした。
+`JqA1C2` は v17 の配布物（`fe67c1a3c` 相当）に Chrome のプロセス計測を加えたもの。`T9OcNW` は v18 の `86cef1e5d`。Windows、Ryzen 7 5700X、Chrome 159.0.8154.113、Node 24.13.0。上の87Qd5bの30分設定で `RUSTCANV_LOAD_GRAPHICS` と `RUSTCANV_LOAD_JOIN_GRAPHICS` を両方 `default` にする。いずれも WebGL2 で動いた。実測ではサーバーを `target/browser/release/server.exe` にビルドした。
 
 128送信者が各自のレイヤーに6点ずつ300 ms間隔で描画。別の編集者、Undo / Redo と既存画面の合成ペンも有効。20分後に同じ Chrome の別コンテキストから参加し、2画面を維持した。各版1回ずつ完走。v17 は最初の約16分の一部で同じ PC で Rust のテストを行った。v18 は実行環境のリセットで22分で中断した試行（`9uY9Dj`）を集計から外し、同じ配布物と設定で最初から30分間再実行した。
 
@@ -770,7 +770,7 @@ ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集�
 
 ## IndexedDB 導入後の30分比較
 
-`zxmb9j` は `a84076b5f`。前回の `T9OcNW` と同じ v18 の30分設定に `DRAWPILE_TEST_SPILL=1` を追加し、描画終了後に DPR の保存と読み戻しを検証した。128人分の WebSocket による sketch、各20点/秒、個人レイヤー、別接続の複合編集、Undo / Redo、既存画面の合成ペンを使用。20分時点に同じ Chrome の独立したコンテキストから参加した。各条件1回のローカル試験。Chrome 全体の Private Bytes は両方とも6秒間隔で300件、欠測なし。
+`zxmb9j` は `a84076b5f`。前回の `T9OcNW` と同じ v18 の30分設定に `RUSTCANV_TEST_SPILL=1` を追加し、描画終了後に DPR の保存と読み戻しを検証した。128人分の WebSocket による sketch、各20点/秒、個人レイヤー、別接続の複合編集、Undo / Redo、既存画面の合成ペンを使用。20分時点に同じ Chrome の独立したコンテキストから参加した。各条件1回のローカル試験。Chrome 全体の Private Bytes は両方とも6秒間隔で300件、欠測なし。
 
 ![IndexedDB 導入前後の Chrome と履歴バッファの容量](web-indexeddb.svg)
 
@@ -862,9 +862,9 @@ ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集�
 
 ## 新規ウィンドウの GPU 待ちと途中参加の分離（2026-12-27）
 
-`test/web-benchmark` で `DRAWPILE_SERVER` を指定して `node join-isolation.mjs blank join raw prepared` を実行する。各条件は別々の headless Chrome で始める。既存画面では実際の WebSocket に描画を送信し、約8 msごとに進む模擬ペンから通常のフレーム単位の移動イベントを発行する。raw 条件はそれに加えて生入力も送る。送信間隔は WebSocket.send の呼出時刻で測り、ACK や着画とは区別する。
+`test/web-benchmark` で `RUSTCANV_SERVER` を指定して `node join-isolation.mjs blank join raw prepared` を実行する。各条件は別々の headless Chrome で始める。既存画面では実際の WebSocket に描画を送信し、約8 msごとに進む模擬ペンから通常のフレーム単位の移動イベントを発行する。raw 条件はそれに加えて生入力も送る。送信間隔は WebSocket.send の呼出時刻で測り、ACK や着画とは区別する。
 
-- `DRAWPILE_TRACE_JOIN=1` の診断（`results/isolate-1r8PsI`）では、空白ウィンドウの作成だけで既存画面の rAF が83.1 ms空いた。Chrome の GPU メインスレッドで `BrowserRasterWorker` 配下の `RasterDecoderImpl::DoEndRasterCHROMIUM::Flush` に96.0 msかかり、その間に Dawn のワーカーが89.9 ms動いた。実際の参加でも同じ Flush に116.7 msかかった。空白ではアプリへの遷移も WASM の読み込みもない。タイマーは約22 ms間隔で動いていた。これはこの環境のブラウザ描画経路の待ちで、特定のシェーダーまでは特定していない。
+- `RUSTCANV_TRACE_JOIN=1` の診断（`results/isolate-1r8PsI`）では、空白ウィンドウの作成だけで既存画面の rAF が83.1 ms空いた。Chrome の GPU メインスレッドで `BrowserRasterWorker` 配下の `RasterDecoderImpl::DoEndRasterCHROMIUM::Flush` に96.0 msかかり、その間に Dawn のワーカーが89.9 ms動いた。実際の参加でも同じ Flush に116.7 msかかった。空白ではアプリへの遷移も WASM の読み込みもない。タイマーは約22 ms間隔で動いていた。これはこの環境のブラウザ描画経路の待ちで、特定のシェーダーまでは特定していない。
 - トレースを切った反復測定（`results/isolate-SHahnM`）を以下に示す。既存画面の表示自体は GPU 待ちの影響を受ける。入力と送信はその間も進められる。実機のペンタブレットは未測定。
 
 | 条件 | 既存画面の最大 rAF 間隔 (ms) | 最大送信間隔 (ms) | 最長コールバック間隔中の送信回数 |
@@ -874,7 +874,7 @@ ORA と100%表示を含む Web 版を再ビルドし、フレーム間隔の集�
 | 新規ウィンドウで参加、生入力あり | 66.64 / 100.05 | 37.08 / 36.21 | 3 / 4 |
 | 空白ウィンドウを先に作成、通常入力 | 17.01 / 16.91 | 34.70 / 34.56 | 0 / 1 |
 
-`load.mjs` の `DRAWPILE_LOAD_JOIN_PROCESS=prepared` は空白ウィンドウの作成だけを開始前に行い、そのメモリも計上する。招待先への遷移、WASM、GPU 初期化、同期は途中参加の時点から測る。128人、100 ms間隔で2分間、90秒後に参加した `GE0DMa` では参加中の既存画面の最大 rAF 間隔17.01 ms、実コールバック間隔17.15 ms、全7,210間隔中25 ms以上は0回。参加画面の表示まで1.187秒。既存画面の IndexedDB 書き込みは4.10 MBから3.40 MBに縮小。この試行は圧縮入力に Blob を使った途中版で、最終版では直接ストリームに渡す。
+`load.mjs` の `RUSTCANV_LOAD_JOIN_PROCESS=prepared` は空白ウィンドウの作成だけを開始前に行い、そのメモリも計上する。招待先への遷移、WASM、GPU 初期化、同期は途中参加の時点から測る。128人、100 ms間隔で2分間、90秒後に参加した `GE0DMa` では参加中の既存画面の最大 rAF 間隔17.01 ms、実コールバック間隔17.15 ms、全7,210間隔中25 ms以上は0回。参加画面の表示まで1.187秒。既存画面の IndexedDB 書き込みは4.10 MBから3.40 MBに縮小。この試行は圧縮入力に Blob を使った途中版で、最終版では直接ストリームに渡す。
 
 ### 履歴退避の単体試験
 
@@ -917,23 +917,23 @@ Chrome 159.0.8154.113、Windows、1280×800、WebGL2。サーバーは共通の 
 
 ### 再現方法
 
-`test/web-benchmark` で次の設定を使う。比較用に他のビルドを使う場合は `DRAWPILE_WEB_ROOT` をその `src/web` に設定し、`DRAWPILE_SERVER` には同じサーバーの絶対パスを指定する。未指定なら通常のビルド先を使う。
+`test/web-benchmark` で次の設定を使う。比較用に他のビルドを使う場合は `RUSTCANV_WEB_ROOT` をその `src/web` に設定し、`RUSTCANV_SERVER` には同じサーバーの絶対パスを指定する。未指定なら通常のビルド先を使う。
 
 ```powershell
-$env:DRAWPILE_SERVER = "target/browser/release/server.exe"
-$env:DRAWPILE_LOAD_PATTERN = "sketch"
-$env:DRAWPILE_LOAD_UNDO = "1"
-$env:DRAWPILE_LOAD_PEN = "1"
-$env:DRAWPILE_LOAD_INTERVAL_MS = "100"
-$env:DRAWPILE_LOAD_CYCLES = "10"
-$env:DRAWPILE_LOAD_JOIN_PROCESS = "shared"
-$env:DRAWPILE_LOAD_JOIN_SECONDS = "30"
-$env:DRAWPILE_PROFILE_GL = "1"
+$env:RUSTCANV_SERVER = "target/browser/release/server.exe"
+$env:RUSTCANV_LOAD_PATTERN = "sketch"
+$env:RUSTCANV_LOAD_UNDO = "1"
+$env:RUSTCANV_LOAD_PEN = "1"
+$env:RUSTCANV_LOAD_INTERVAL_MS = "100"
+$env:RUSTCANV_LOAD_CYCLES = "10"
+$env:RUSTCANV_LOAD_JOIN_PROCESS = "shared"
+$env:RUSTCANV_LOAD_JOIN_SECONDS = "30"
+$env:RUSTCANV_PROFILE_GL = "1"
 node load.mjs 128
 node gl-report.mjs results/load-bI4pSR results/load-yQfzq5
 ```
 
-最後の行のディレクトリは実行時に出力されたものに置き換える。GPU 計測を終えたら `$env:DRAWPILE_PROFILE_GL = "0"` に戻す。測定値は次のように解釈する。
+最後の行のディレクトリは実行時に出力されたものに置き換える。GPU 計測を終えたら `$env:RUSTCANV_PROFILE_GL = "0"` に戻す。測定値は次のように解釈する。
 
 - 転送量は既存画面の `texSubImage2D` の幅、高さ、転送先の画素サイズから求めた累計。テクスチャ量は `texStorage2D` と削除から推定したレベル0の合計。ドライバーの余白、レンダーバッファ、画面合成、暗黙のコピーを含まず、VRAM の実測値ではない。GPU プロセスの Private Bytes は別の指標で、Chrome 全体の値に含まれる。
 - `EXT_disjoint_timer_query_webgl2` が使える場合、31フレームごとに最初の `drawArraysInstanced` から `blitFramebuffer` までを測る。非同期で結果を回収し、無効な区間を除く。描画前のアップロードと画面への最終表示は含まない。複数画面では他コンテキストの処理待ちも起こり得る。GPU プロセスの CPU 時間とは別に記録する。
@@ -970,7 +970,7 @@ node gl-report.mjs results/load-bI4pSR results/load-yQfzq5
 
 ### 128人・30分間、WebGL2 計測を外した比較
 
-前回 `kD5DKK`（`efd1f26bf`）と今回 `gB1vJa`（アプリ `fa7bd722f`、試験 `e52e28f33`）。同一の Chrome とサーバーを使用した。128人、300 msごとに各6点、100サイクル、複合編集、ブラウザのペン、Undo / Redo、20分時点で同じ Chrome に別の一時コンテキストを開いて途中参加。上の再現手順から `DRAWPILE_LOAD_INTERVAL_MS=300`、`DRAWPILE_LOAD_CYCLES=100`、`DRAWPILE_LOAD_JOIN_SECONDS=1200`、`DRAWPILE_PROFILE_GL=0`、`DRAWPILE_TEST_SPILL=1` に変更。各試行とも6秒ごとに300回、プロセスの計測欠損なし。
+前回 `kD5DKK`（`efd1f26bf`）と今回 `gB1vJa`（アプリ `fa7bd722f`、試験 `e52e28f33`）。同一の Chrome とサーバーを使用した。128人、300 msごとに各6点、100サイクル、複合編集、ブラウザのペン、Undo / Redo、20分時点で同じ Chrome に別の一時コンテキストを開いて途中参加。上の再現手順から `RUSTCANV_LOAD_INTERVAL_MS=300`、`RUSTCANV_LOAD_CYCLES=100`、`RUSTCANV_LOAD_JOIN_SECONDS=1200`、`RUSTCANV_PROFILE_GL=0`、`RUSTCANV_TEST_SPILL=1` に変更。各試行とも6秒ごとに300回、プロセスの計測欠損なし。
 
 | 経過 | Chrome 全体 MB | GPU プロセス MB | Chrome 本体 MB | 既存画面の推定プロセス MB |
 |---|---:|---:|---:|---:|
@@ -999,11 +999,11 @@ Windows、Chrome 159.0.8154.113、1280×800、同じ release サーバー。128�
 | HTk8mD 低遅延表示とキャッシュ圧縮 | 0.62 / 1.57 / 3.39 | 0 / 772 | 1.69 | 142.73 / 583.77 |
 | I5tDEc 最終版、圧縮処理の分割と期限管理を追加 | 0.67 / 1.54 / 3.02 | 0 / 771 | 1.70 | 143.59 / 589.09 |
 
-- 変更前の描画命令送出時間は p95 で0.14 ms。別試行 `GOCfn6` でタイマーの区間を分け、blit 単独は p95 で0.15 ms、blit 前までの描画は16.05 ms。各区間を別フレームで測ったため、差し引きはできない。初期の分離試験は3種類の標本が送信周期に重なりやすく、現行の `DRAWPILE_GL_SPLIT=1` は7標本で一巡する。低遅延表示だけを試した `8cGZA9` でも既存側360標本中8 ms超は0件。
+- 変更前の描画命令送出時間は p95 で0.14 ms。別試行 `GOCfn6` でタイマーの区間を分け、blit 単独は p95 で0.15 ms、blit 前までの描画は16.05 ms。各区間を別フレームで測ったため、差し引きはできない。初期の分離試験は3種類の標本が送信周期に重なりやすく、現行の `RUSTCANV_GL_SPLIT=1` は7標本で一巡する。低遅延表示だけを試した `8cGZA9` でも既存側360標本中8 ms超は0件。
 - `HTk8mD` では60〜144秒の GPU プロセス CPU 時間が17.22 → 20.80秒に増加。既存画面の rAF 最大も17.10 → 133.39 msに悪化した。実コールバックの停止は新規ウィンドウ生成開始から168〜302 ms、参加クリックは316 ms。描画中の GPU 時間の改善と、ウィンドウ生成時の停止を分けて評価する。
 - 同じ84秒間の親プロセス増分は7.83 → 7.79 MB。両画面の IndexedDB 書き込みの合計は6.77 → 6.72 MB。チェックポイントの圧縮は保存時の一時的な増分を減らせるが、増え続ける履歴の対策とは別に考える。
 
-最終版 `66c58d2fd`、計測 `b5ad0e2b3`。実行手順は [ベンチマークの説明](../test/web-benchmark/README.md) の144秒試験に `DRAWPILE_TEST_SPILL=1` と `DRAWPILE_TEST_CACHE_EXPIRY=1` を追加。以降の比較元は `pvgVoA`。
+最終版 `66c58d2fd`、計測 `b5ad0e2b3`。実行手順は [ベンチマークの説明](../test/web-benchmark/README.md) の144秒試験に `RUSTCANV_TEST_SPILL=1` と `RUSTCANV_TEST_CACHE_EXPIRY=1` を追加。以降の比較元は `pvgVoA`。
 
 - 60〜144秒の Chrome 親プロセスは最終版で61.97 → 68.97 MB（+7.00 MB）。両画面が書いた履歴は計6.75 MB。計測終了時の Chrome 全体は633.24 → 584.88 MB、GPU プロセスは181.84 → 143.48 MB。GPU プロセスの CPU 時間は17.22 → 19.62秒（約14%増）。GPU タイマーの短縮を CPU 負荷の低下とは解釈しない。
 - 最終版で既存画面の rAF は8,648間隔、中央値16.67、p95 は16.89、最大17.08 ms。参加側の起動中最大は49.80 ms。途中参加は1.273 → 1.081秒、再接続は0.661 → 0.590秒。ウィンドウ作成時の停止は試行間でばらつきがあり、解消したとは判断しない。
@@ -1012,7 +1012,7 @@ Windows、Chrome 159.0.8154.113、1280×800、同じ release サーバー。128�
 
 ### 同じプロファイル内の2タブ、180秒、60秒後に途中参加
 
-上の手順で `DRAWPILE_LOAD_CYCLES=30`、`DRAWPILE_LOAD_JOIN_SECONDS=60`、`DRAWPILE_LOAD_JOIN_PROCESS=tab`。ディスクは `DRAWPILE_DISK_PROFILE=1` で新規の一時ディレクトリを使用。メモリは Windows Private Bytes、書き込みは両タブ合わせた件数分のペイロードのみ。いずれも72秒から180秒まで。
+上の手順で `RUSTCANV_LOAD_CYCLES=30`、`RUSTCANV_LOAD_JOIN_SECONDS=60`、`RUSTCANV_LOAD_JOIN_PROCESS=tab`。ディスクは `RUSTCANV_DISK_PROFILE=1` で新規の一時ディレクトリを使用。メモリは Windows Private Bytes、書き込みは両タブ合わせた件数分のペイロードのみ。いずれも72秒から180秒まで。
 
 | 試行 | 保存環境 | Chrome 親プロセス MB | IndexedDB 書き込み MB | キャッシュ MB | 既存 / 参加側 GPU p95 ms |
 |---|---|---:|---:|---:|---:|
@@ -1032,7 +1032,7 @@ Rust で Undo の座標予測誤差に可変長符号を試した。128人分の
 
 ### 同じディスク保存条件での変更前後比較
 
-30分試験の手順を `DRAWPILE_LOAD_CYCLES=5`、`DRAWPILE_LOAD_JOIN_SECONDS=30`、`DRAWPILE_TEST_SPILL=0`、`DRAWPILE_PROFILE_GL=1`、`DRAWPILE_GL_PERIOD=7` に変更し、90秒ずつ実行した。変更前は `783a6c900` の配布物（WASM 先頭 `3b3be408f420`）。全試行で同じサーバーを使い、毎回新しいプロファイルを作成した。2回目は比較順を反転。別の試験と同時実行になった2件は除外した。
+30分試験の手順を `RUSTCANV_LOAD_CYCLES=5`、`RUSTCANV_LOAD_JOIN_SECONDS=30`、`RUSTCANV_TEST_SPILL=0`、`RUSTCANV_PROFILE_GL=1`、`RUSTCANV_GL_PERIOD=7` に変更し、90秒ずつ実行した。変更前は `783a6c900` の配布物（WASM 先頭 `3b3be408f420`）。全試行で同じサーバーを使い、毎回新しいプロファイルを作成した。2回目は比較順を反転。別の試験と同時実行になった2件は除外した。
 
 `gl-report.mjs` と `soak-report.mjs` の集計では、参加処理を含む6秒区間を除き、各期間の最初と最後の標本の差から CPU 時間を計算する。GPU 時間は最初のインスタンス描画から blit 終了までのタイマー値。描き直しは参加側で `data-painting` が付いたフレーム数。参加所要時間にはページ遷移、同期と表示待ちを含む。
 
@@ -1071,7 +1071,7 @@ Rust で Undo の座標予測誤差に可変長符号を試した。128人分の
 
 - 既存タブのフレーム間隔は107,988件、中央値16.67 ms、p95 16.97 ms、p99 17.01 ms。25 ms以上は参加時の116.63 msの1件だけ。長いタスクは0件。前回の最大83.66 msより長い。実コールバックの最大間隔は参加操作前116.65 ms、操作後17.32 ms。観測開始から124.3〜240.9 msに停止し、参加クリックは265.1 ms。既存ページは表示状態を維持。
 - 参加側は遷移から初回同期まで974 ms、表示まで1.238秒。初回同期まで26.68 MB受信。描き直し中のフレームは7件。クリック後の最大フレーム間隔は49.98 msで、参加側にも改善余地がある。前回は表示まで1.491秒だった。
-- 切り分け試験 `isolate-20ICo2` は `DRAWPILE_DISK_PROFILE=1` で `node join-isolation.mjs blank join prepared raw blank join prepared raw`。既存タブで模擬ペンを動かす。空タブを作るだけで既存画面の最大間隔は66.7 / 100.0 ms。新規タブで参加すると83.1 / 33.4 ms、先に開いておいたタブから参加すると17.0 / 17.0 ms。30分試験は通常どおり参加時に新規タブを作成した。タブ作成に伴う停止は未解消。実機のペンタブレットは未検証。
+- 切り分け試験 `isolate-20ICo2` は `RUSTCANV_DISK_PROFILE=1` で `node join-isolation.mjs blank join prepared raw blank join prepared raw`。既存タブで模擬ペンを動かす。空タブを作るだけで既存画面の最大間隔は66.7 / 100.0 ms。新規タブで参加すると83.1 / 33.4 ms、先に開いておいたタブから参加すると17.0 / 17.0 ms。30分試験は通常どおり参加時に新規タブを作成した。タブ作成に伴う停止は未解消。実機のペンタブレットは未検証。
 - ACK 769,302件の p95 は14.62 ms、p99 は130.51 ms、最大997.68 ms。100 ms以上は8,771件（1.14%）で前回の0件から悪化。すべて最初の12分以内で、該当19区間の既存画面の最大間隔は17.08 ms以下。送信スケジュールの遅れも最大293.67 msあり、サーバー・送信側・ストレージの内訳は未特定。20分の参加中の ACK p95 は14.48 ms。
 - 827,017バッチ同期。既存、途中参加、終了後参加の PNG が一致し、前回とも同じ SHA-256（先頭 `39b44d6fb2a6`）。既存と終了後参加の表示差は最大0。Undo 等で162ブロックを復元。13,334,451バイトの DPR を約316 msで保存、約10.23秒で再読み込みし、復元後の画像と再保存を検証した。
 
@@ -1079,7 +1079,7 @@ Rust で Undo の座標予測誤差に可変長符号を試した。128人分の
 
 ### 表示バッファの比較
 
-Windows、Chrome 159.0.8154.113、ディスク保存プロファイル、128人の入力、ブラウザのペン、複合編集、Undo / Redo。300 msごとに各6点。最初の2試行は同じサーバーと WASM（`bc1b07ab5593`）で72秒、24秒で2タブ目が参加。`DRAWPILE_PROFILE_GL=1`、`DRAWPILE_GL_SPLIT=1`、`DRAWPILE_GL_PERIOD=5`。変更するのは WebGL2 のコンテキスト生成時の alpha 設定だけ。GPU 時間は参加後の完全な6秒区間から求めた。描画と最終コピーは別フレームで計測しているので加算できない。
+Windows、Chrome 159.0.8154.113、ディスク保存プロファイル、128人の入力、ブラウザのペン、複合編集、Undo / Redo。300 msごとに各6点。最初の2試行は同じサーバーと WASM（`bc1b07ab5593`）で72秒、24秒で2タブ目が参加。`RUSTCANV_PROFILE_GL=1`、`RUSTCANV_GL_SPLIT=1`、`RUSTCANV_GL_PERIOD=5`。変更するのは WebGL2 のコンテキスト生成時の alpha 設定だけ。GPU 時間は参加後の完全な6秒区間から求めた。描画と最終コピーは別フレームで計測しているので加算できない。
 
 | 試行 | alpha | 既存側の描画 p95 | 最終コピー p95 | 描画からコピー完了 p95（既存 / 参加） | GPU プロセス CPU |
 |---|---|---:|---:|---:|---:|
@@ -1110,7 +1110,7 @@ Windows、Chrome 159.0.8154.113、ディスク保存プロファイル、128人�
 
 ### 15分の連続試験
 
-試行 `eF9gyZ`、配信共有と256件取り出し（`a4d85c94c`）で、前回の遅延が集中した最初の12分を含めて観測した。300 ms間隔、50サイクル、600秒後に2タブ目で参加。`DRAWPILE_PROFILE_ACK=1`、`DRAWPILE_PROFILE_GL=0`、`DRAWPILE_TEST_SPILL=1`。この時点ではブラウザのペンの個別往復計測をまだ追加していない。
+試行 `eF9gyZ`、配信共有と256件取り出し（`a4d85c94c`）で、前回の遅延が集中した最初の12分を含めて観測した。300 ms間隔、50サイクル、600秒後に2タブ目で参加。`RUSTCANV_PROFILE_ACK=1`、`RUSTCANV_PROFILE_GL=0`、`RUSTCANV_TEST_SPILL=1`。この時点ではブラウザのペンの個別往復計測をまだ追加していない。
 
 - 384,649件の ACK は中央値5.73、p95 10.33、p99 19.77、最大40.23 ms。100 ms以上は0件。前回30分の最大997.68 msは再現していない。今回の変更前の2分試験でも発生していないので、解消したとは判断できない。
 - 6秒ごとの目標操作数を境界に、約276〜306秒に該当するコミットを照合した。模擬ユーザーの操作を含むグループのコミット時間 p95 は直前の約234〜276秒で0.97 ms、この区間で10.86 ms、直後の約306〜360秒で0.97 ms。約5分時点の遅延には保存とキュー待ちの両方が重なっていた。

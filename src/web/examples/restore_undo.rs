@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Measure first undo after loading a long personal layer, with or without
 //! a few recent brush batches arriving after the checkpoint.
-use drawpile_web::{
+use rustcanv_web::{
     checkpoint::{self, ArchiveMeter, Incoming},
     document::Document,
     drawing::{Brush, Sample},

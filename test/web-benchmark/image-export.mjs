@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { serve } from "./server.mjs";
 
-const root = process.env.DRAWPILE_WEB_DIST ?? fileURLToPath(new URL("../../src/web/dist/", import.meta.url));
+const root = process.env.RUSTCANV_WEB_DIST ?? fileURLToPath(new URL("../../src/web/dist/", import.meta.url));
 const legacy = process.argv.includes("--legacy");
 const layered = process.argv.includes("--ora");
 const { server, url, hashes } = await serve(root);
@@ -108,7 +108,7 @@ async function exportImage(page, key, extension, mode, duringExport) {
   assert.equal(metrics.busy, false);
   const expected = extension === "ora" ? 2 : 1; // large layer plus previews
   assert.equal(metrics.workerReplies, mode === "worker" || mode === "concurrent" ? expected : 0, "expected export path");
-  assert.equal(download.suggestedFilename(), "drawpile." + extension);
+  assert.equal(download.suggestedFilename(), "rustcanv." + extension);
   const data = readFileSync(await download.path());
   if (extension === "png") {
     visiblePng = data;

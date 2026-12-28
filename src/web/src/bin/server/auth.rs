@@ -2,16 +2,16 @@
 //! NeoShowcase must overwrite X-Forwarded-User and be the only ingress.
 use super::{Digest, HeaderMap, IntoResponse, Response, Server, Sha256, StatusCode, get, header};
 use axum::{Extension, extract::Request, middleware::Next, response::Html, routing::MethodRouter};
-use std::{env, io, path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc};
 
 pub(super) fn hard_enabled() -> io::Result<bool> {
-    match env::var("DRAWPILE_AUTH").as_deref() {
-        Ok("hard") => Ok(true),
-        Ok("local") | Err(env::VarError::NotPresent) => Ok(false),
-        _ => Err(io::Error::new(
+    match super::setting("AUTH") {
+        Some(mode) if mode == "hard" => Ok(true),
+        Some(mode) if mode != "local" => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "DRAWPILE_AUTH must be hard or local",
+            "RUSTCANV_AUTH must be hard or local",
         )),
+        _ => Ok(false),
     }
 }
 
@@ -35,6 +35,7 @@ impl Member {
         // The hello pins the account across reconnects. Only the authenticated
         // header determines the owner, never a browser-supplied key.
         let hello = format!("traq:{}", self.0);
+        // Fixed v1 storage namespace. Changing it would orphan persisted layers.
         let hash = Sha256::digest(format!("drawpile:hard:v1\0{room}\0{}", self.0));
         (
             hello,
@@ -82,6 +83,14 @@ pub(super) fn index(dist: &Path) -> io::Result<MethodRouter<Server>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_v1_layer_owners() {
+        assert_eq!(
+            Member("Alice_1".into()).identity("test").1,
+            11827675796711283370
+        );
+    }
 
     #[test]
     fn only_one_unambiguous_proxy_identity() {
