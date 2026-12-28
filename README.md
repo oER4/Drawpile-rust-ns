@@ -20,6 +20,8 @@ cargo run --release --locked --bin server
 
 クライアントはブラウザで動作し、Windows SDK は不要です。ルームサーバーとビルド用ツールはホスト上で動作します。Windows で MSVC を使ってビルドする場合はホスト側のリンカーと SDK が必要です。旧 Windows クライアントは `6ed5a4c05` に残しています。
 
+NeoShowcase で使う場合は、公開サイトの認証を **Hard** にし、サーバーに `DRAWPILE_AUTH=hard` を設定します。[認証と公開ポートの設定](src/web/README.md#neoshowcase-hard-認証)を確認してください。未設定時はローカル用の匿名モードです。
+
 ## 検証と移植状況
 
 - [操作方法とテスト手順](src/web/README.md)

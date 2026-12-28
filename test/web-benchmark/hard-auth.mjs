@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { createServer, request } from "node:http";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const cwd = fileURLToPath(new URL("../../src/web/", import.meta.url));
+mkdirSync("results", { recursive: true });
+const database = resolve(mkdtempSync("results/auth-"), "test.redb");
+let server, backend, browser, member;
+async function start(mode) {
+  server = spawn(process.env.DRAWPILE_SERVER || "target/native/debug/server", [], {
+    cwd, windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
+    env: { ...process.env, DRAWPILE_AUTH: mode, DRAWPILE_ADDR: "127.0.0.1:0", DRAWPILE_DB: database },
+  });
+  const [line] = await once(server.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  backend = line.toString().trim();
+}
+async function stop() {
+  if (server?.exitCode === null && !server.killed) {
+    const exit = once(server, "exit");
+    server.kill();
+    await exit;
+  }
+}
+
+// Stand in for the trusted ingress. Preserve Host on HTTP and WS, and
+// overwrite the header on the server side only, never on icon requests.
+function forward(req) {
+  return request(backend + req.url, {
+    headers: { ...req.headers, "x-forwarded-user": member },
+  });
+}
+const proxy = createServer((req, res) => {
+  const upstream = forward(req);
+  upstream.on("response", response => {
+    res.writeHead(response.statusCode, response.headers);
+    response.pipe(res);
+  });
+  upstream.end();
+});
+proxy.on("upgrade", (req, socket, head) => {
+  const upstream = forward(req);
+  upstream.on("upgrade", (response, remote, rest) => {
+    socket.write("HTTP/1.1 101 Switching Protocols\r\n");
+    for (const [key, value] of Object.entries(response.headers)) socket.write(key + ": " + value + "\r\n");
+    socket.write("\r\n");
+    socket.write(rest);
+    remote.write(head);
+    socket.on("error", () => remote.destroy());
+    remote.on("error", () => socket.destroy());
+    socket.pipe(remote).pipe(socket);
+  });
+  upstream.on("response", () => socket.destroy());
+  upstream.end();
+});
+
+async function denied(headers, status) {
+  const req = request(backend + "/ws/test?epoch=0&offset=0", {
+    headers: { Connection: "Upgrade", Upgrade: "websocket", Origin: backend,
+      "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "MDEyMzQ1Njc4OWFiY2RlZg==", ...headers },
+  });
+  req.end();
+  const [res] = await once(req, "response", { signal: AbortSignal.timeout(3000) });
+  res.resume();
+  assert.equal(res.statusCode, status);
+}
+
+// Use a fresh browser context (no tab key) for each independent client.
+async function pageFor(name, url) {
+  member = name;
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(() => {
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        window.firstSocket ??= this;
+        this.addEventListener("close", event => { window.lastClose = event.code; });
+      }
+    };
+  });
+  await page.route("https://q.trap.jp/**", route => {
+    assert.equal(route.request().url(), "https://q.trap.jp/api/v3/public/icon/" + name);
+    assert.equal(route.request().headers().referer, undefined);
+    return route.fulfill({ status: name === "Bob" ? 404 : 200,
+      headers: { "Access-Control-Allow-Origin": "*" }, contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>' });
+  });
+  const response = await page.goto(url + "/?room=test");
+  assert.equal(response.headers()["cache-control"], "private, no-store");
+  assert.equal(await page.locator("#account-name").textContent(), "@" + name);
+  if (name === "Bob") assert.equal(await page.locator("#avatar").textContent(), "B");
+  else await page.waitForSelector("#avatar img");
+  return page;
+}
+
+// Exercise the protocol separately from the real WASM client, including
+// deliberately invalid claims and attempts to rename someone else's layer.
+async function probe(page, hello, editAs) {
+  return page.evaluate(({ hello, editAs }) => new Promise((resolve, reject) => {
+    const socket = new WebSocket("ws://" + location.host + "/ws/test?epoch=0&offset=0");
+    const timer = setTimeout(() => reject(new Error("WebSocket timeout")), 5000);
+    socket.binaryType = "arraybuffer";
+    let identity, synced = false, echoedId;
+    socket.onopen = () => socket.send(hello);
+    socket.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        identity = data.split(":");
+      } else if (editAs && !synced) {
+        synced = true;
+        const json = new TextEncoder().encode('[{"Rename":[0,"New name"]}]');
+        const bytes = new Uint8Array(17 + json.length);
+        const view = new DataView(bytes.buffer);
+        view.setBigUint64(0, BigInt(editAs === "self" ? identity[0] : editAs), true);
+        view.setBigUint64(8, BigInt(identity[2]) + 1n, true);
+        bytes.set(json, 17);
+        socket.send(bytes);
+      } else {
+        if (synced) echoedId = String(new DataView(data).getBigUint64(23, true));
+        socket.close();
+      }
+    };
+    socket.onclose = ({ code }) => {
+      clearTimeout(timer);
+      resolve({ identity, code, echoedId });
+    };
+  }), { hello, editAs });
+}
+
+try {
+  await start("hard");
+  for (const path of ["/?user=Alice", "/drawpile.js", "/drawpile_bg.wasm", "/history.js", "/export-worker.js"]) {
+    assert.equal((await fetch(backend + path)).status, 401);
+  }
+  await denied({}, 401);
+  await denied({ "X-Forwarded-User": "A,B" }, 401);
+  await denied({ "X-Forwarded-User": "Alice", Origin: "https://other.invalid" }, 403);
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const url = "http://127.0.0.1:" + proxy.address().port;
+  browser = await chromium.launch({ channel: "chrome" });
+  const alice = await pageFor("Alice_1", url);
+  const ws = alice.waitForEvent("websocket");
+  const identity = ws.then(socket => socket.waitForEvent("framereceived")).then(frame => frame.payload.split(":"));
+  await alice.locator("#startup button").first().click();
+  const [owner, base] = await identity;
+  assert.equal(owner, base);
+  await alice.waitForSelector("body[data-ready]:not([data-catching-up])");
+  assert.equal(await alice.evaluate(() => sessionStorage.getItem("drawpile-member:test")), null);
+  assert.equal((await probe(alice, "traq:Alice_1")).code, 4009);
+  const echo = (await ws).waitForEvent("framereceived");
+  await alice.mouse.click(450, 320);
+  await echo;
+  // Change the proxy identity between the page load and a real WASM retry.
+  member = "Bob";
+  await alice.evaluate(() => window.firstSocket.close());
+  await alice.waitForFunction(() => window.lastClose === 4001);
+  assert.equal(await alice.locator("#account-name").textContent(), "@Alice_1");
+  await alice.close();
+
+  const bob = await pageFor("Bob", url);
+  assert.equal((await probe(bob, "traq:Alice_1")).code, 4001);
+  assert.equal((await probe(bob, "a".repeat(64))).code, 4001);
+  const other = await probe(bob, "traq:Bob", "self");
+  assert.notEqual(other.identity[0], owner);
+  assert.equal(other.identity[1], owner);
+  assert.equal(other.code, 1008);
+  assert.equal((await probe(bob, "traq:Bob", owner)).code, 1008);
+  await bob.close();
+  await stop();
+  await start("hard");
+  const again = await pageFor("Alice_1", url);
+  const resumed = await probe(again, "traq:Alice_1", "self");
+  assert.equal(resumed.identity[0], owner);
+  assert.equal(resumed.identity[1], owner);
+  assert(BigInt(resumed.identity[2]) > 0n);
+  assert.equal(resumed.echoedId, String(BigInt(resumed.identity[2]) + 1n));
+  await again.close();
+  await stop();
+  await start("local");
+  const local = await browser.newPage();
+  await local.goto(url);
+  assert.equal(await local.locator("#account").isVisible(), false);
+  const anon = await probe(local, "a".repeat(64));
+  assert.notEqual(anon.identity[1], owner);
+  assert.equal(anon.identity[2], "0");
+  console.log("Hard auth, avatar, WS binding, layer ownership, restart and local isolation passed");
+} finally {
+  await browser?.close();
+  proxy.close();
+  await stop();
+}
