@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pauseSummary } from "./frame-pauses.mjs";
+import { gpuCpuRate, steadyWindows } from "./gpu-cpu.mjs";
 
 const dirs = process.argv.slice(2);
 assert(dirs.length, "Usage: node soak-report.mjs results/load-… [results/load-…]");
 const mb = bytes => (bytes / 1e6).toFixed(1);
-function browserReport(group) {
+function browserReport(group, midJoin) {
   const first = group.find(w => w.chrome?.privateBytes || w.chrome?.pssBytes);
   if (!first) return;
   const key = first.chrome.privateBytes ? "privateBytes" : "pssBytes";
@@ -17,18 +18,32 @@ function browserReport(group) {
     .sort((a, b) => b.cpuTime - a.cpuTime)[0]?.id;
   const format = n => n == null ? "—" : mb(n);
   console.log(`Chrome の ${label}。既存画面は初回の累積 CPU 時間が最大の renderer（PID ${id}）で推定。単位 MB。\n`);
-  console.log("| 経過秒 | プロセス数 | 全体 | 既存画面 | GPU プロセス | RSS 単純合計 | V8 ヒープ使用 | V8 外部 | 履歴メモリ | 退避中 |");
-  console.log("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+  console.log("GPU プロセスの CPU 時間は直前の表示行からの差を経過秒で割った値。単位は CPU ミリ秒/秒。\n");
+  console.log("| 経過秒 | プロセス数 | 全体 | 親 | 既存画面 | GPU プロセス | GPU プロセスの CPU ms/s | RSS 単純合計 | V8 ヒープ使用 | V8 外部 | 履歴メモリ | 退避中 |");
+  console.log("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+  const rateText = windows => {
+    const rate = gpuCpuRate(windows);
+    return rate == null ? "—" : (1000 * rate).toFixed(1);
+  };
+  let previous = 0;
   for (const [index, w] of group.entries()) {
     if (index && (index + 1) % 10 && index !== group.length - 1) continue;
     const c = w.chrome;
     const renderer = c?.processes.find(p => p.id === id);
     const gpu = c?.processes.find(p => p.type === "GPU");
-    const columns = [c?.[key], renderer?.[key], gpu?.[key], c?.rssBytes, w.v8?.usedSize, w.v8?.backingStorageSize,
+    const parent = c?.processes.find(p => p.type === "browser");
+    const rate = rateText(group.slice(previous, index + 1));
+    previous = index;
+    const columns = [c?.[key], parent?.[key], renderer?.[key], gpu?.[key]].map(format);
+    const rest = [c?.rssBytes, w.v8?.usedSize, w.v8?.backingStorageSize,
       w.historyAllocatedBytes, w.historyOffloadedBytes];
-    console.log(`| ${Math.round(w.elapsedMs/1000)} | ${c?.processes.length ?? "—"} | ${columns.map(format).join(" | ")} |`);
+    console.log(`| ${Math.round(w.elapsedMs/1000)} | ${c?.processes.length ?? "—"} | ${[...columns, rate, ...rest.map(format)].join(" | ")} |`);
   }
   console.log();
+  if (midJoin) {
+    const {before, after} = steadyWindows(group, midJoin);
+    console.log(`参加処理を除いた GPU プロセスの CPU 時間は参加前 ${rateText(before)} ms/s、参加後 ${rateText(after)} ms/s。\n`);
+  }
 }
 function printCounts(label, counts) {
   if (!counts) return;
@@ -70,7 +85,7 @@ for (const dir of dirs) {
       console.log(`| ${Math.round(end.elapsedMs/1000)} | ${mb(end.wasmBytes)} | ${delta} | ${buffers} | ${server} | ${gap} | ${tasks} | ${lag} |`);
     }
     console.log();
-    browserReport(group);
+    browserReport(group, complete?.midJoin);
     const { sampled, affected, missing, worst, counts, fullRun } = pauseSummary(group, complete);
     console.log(`フレーム間隔が25 ms以上の区間は観測${sampled}区間中${affected}区間、欠測${missing}区間。\n`);
     if (worst) {
@@ -113,6 +128,19 @@ for (const dir of dirs) {
       console.log(`- 約${Math.round(row.elapsedMs / 1000)}秒までの計測区間で ACK 100 ms以上が${row.slowAcks}件、最大${row.ackMs.max} ms`);
     }
     if (group.some(r => r.slowAcks)) console.log();
+    const captures = [...(complete?.presentation ?? [])];
+    const joinCapture = complete?.midJoin?.incumbent?.presentation;
+    if (joinCapture) captures.push({...joinCapture, seconds: complete.midJoin.beganMs/1000, join:true});
+    for (const p of captures.sort((a,b) => a.seconds-b.seconds)) {
+      const label = p.join ? "途中参加" : `${p.seconds.toFixed(1)}秒`;
+      const fmt = s => s ? [s.median,s.p95,s.max].join(" / ") : "計測なし";
+      console.log(`${label}の合成画像で転送${p.copies}件中${p.tagged}件の番号を確認。中央値 / p95 / 最大（ms）。\n`
+        + `- 合成画像の間隔 ${fmt(p.gapMs)}\n`
+        + `- 最後のペン入力から合成画像まで ${fmt(p.penToCaptureMs)}\n`
+        + `- 転送から合成画像まで ${fmt(p.blitToCaptureMs)}\n`
+        + `- 全入力から次に確認した合成画像まで ${fmt(p.allPenToCaptureMs)}（末尾の未確認入力${p.unobservedPens}件）\n`
+        + `- Chrome のラスタライズ終了時の Flush ${fmt(p.rasterFlushMs)}\n`);
+    }
     if (complete?.midJoin) {
       const { beganMs, joinMs, firstReady, wasmBytes, incumbent, finalOffset, png } = complete.midJoin;
       assert.equal(complete.batches, finalOffset);
@@ -128,10 +156,16 @@ for (const dir of dirs) {
       printCounts("追加参加中の既存画面", incumbent.frameCounts);
       const t = incumbent.timeline;
       if (t) {
+        if (t.beforeClickMaxMs != null && t.afterClickMaxMs != null) {
+          console.log(`既存画面の rAF 呼び出し最大間隔は参加クリック前 ${t.beforeClickMaxMs.toFixed(2)} ms、クリック後 ${t.afterClickMaxMs.toFixed(2)} ms。\n`);
+        }
         const gap = g => `${g.ms.toFixed(1)} ms（${g.fromMs.toFixed(1)}〜${g.toMs.toFixed(1)}）`;
         const visibility = t.visibility.map(v => `${v.state} @ ${v.ms.toFixed(1)}`).join(" → ");
         console.log(`既存ページの観測開始からの時刻（ms）。表示状態 ${visibility}。`
           + `追加ページの遷移 ${t.navigationMs.toFixed(1)}、開始クリック ${t.startClickMs.toFixed(1)}、初回同期 ${t.firstReadyMs.toFixed(1)}。\n`);
+        if (t.maxBlitGap) {
+          console.log(`既存画面の WebGL 転送 ${t.copies} 回、最大間隔 ${gap(t.maxBlitGap)}。画面への表示時刻は含まない。\n`);
+        }
         console.log(`最大間隔と発生区間は rAF 呼び出し ${gap(t.maxFrameCallbackGap)}、`
           + `20 ms タイマー ${gap(t.maxTimerGap)}、バイナリ受信 ${gap(t.maxMessageGap)}。\n`);
       }

@@ -77,7 +77,7 @@ async function run(browser, url, index) {
     await page.evaluate(instrument);
     await button.click();
     await page.waitForFunction(() => window.canvasMs !== undefined);
-    const files = ["drawpile.js", "drawpile_bg.wasm"];
+    const files = ["rustcanv.js", "rustcanv_bg.wasm"];
     const startup = await page.evaluate(files => ({
       commit: document.documentElement.dataset.commit,
       canvasMs: window.canvasMs,

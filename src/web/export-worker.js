@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { initSync, encode_image } from "./drawpile.js";
+import { initSync, encode_image } from "./rustcanv.js";
 
 self.onmessage = ({ data: { module, pixels, mime, quality, width, height } }) => {
   initSync({ module });

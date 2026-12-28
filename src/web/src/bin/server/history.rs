@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Store completed history directly in checkpoint archive format. The
 //! unsealed tail and a small read cache cover live delivery and catch-up.
-use drawpile_web::checkpoint::ArchiveBlock;
+use rustcanv_web::checkpoint::ArchiveBlock;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 const BATCHES: usize = 2048;
@@ -159,7 +159,7 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drawpile_web::{
+    use rustcanv_web::{
         drawing::Sample,
         session::{Batch, Command},
         wire,

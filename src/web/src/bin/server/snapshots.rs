@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Bytes, Room};
-use drawpile_web::{checkpoint, document::Document, wire};
+use rustcanv_web::{checkpoint, document::Document, wire};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, Weak},
@@ -122,13 +122,13 @@ pub async fn build(state: Arc<Mutex<Room>>, budget: Budget) {
     let mut document = None;
     loop {
         if updates
-            .wait_for(|&n| n >= THRESHOLD && n > observed)
+            .wait_for(|n| n.end >= THRESHOLD && n.end > observed)
             .await
             .is_err()
         {
             return;
         }
-        while *updates.borrow_and_update() < offset + REFRESH {
+        while updates.borrow_and_update().end < offset + REFRESH {
             if tokio::time::timeout(Duration::from_millis(160), updates.changed())
                 .await
                 .is_err()
@@ -136,7 +136,7 @@ pub async fn build(state: Arc<Mutex<Room>>, budget: Budget) {
                 break;
             }
         }
-        if *updates.borrow() == usize::MAX {
+        if updates.borrow().end == usize::MAX {
             return;
         }
         let Ok(worker) = budget.workers.clone().acquire_owned().await else {
@@ -233,7 +233,8 @@ pub async fn build(state: Arc<Mutex<Room>>, budget: Budget) {
         // If the cache is full, keep no extra image in an idle room.
         drop(room);
         if matches!(
-            tokio::time::timeout(Duration::from_secs(1), updates.wait_for(|&n| n > offset)).await,
+            tokio::time::timeout(Duration::from_secs(1), updates.wait_for(|n| n.end > offset))
+                .await,
             Ok(Ok(_))
         ) {
             document = Some(next);
@@ -243,7 +244,7 @@ pub async fn build(state: Arc<Mutex<Room>>, budget: Budget) {
 
 #[test]
 fn tail_covers_only_the_latest_complete_interleaved_strokes() {
-    use drawpile_web::{
+    use rustcanv_web::{
         drawing::{Brush, Sample},
         session::{Batch, Command},
     };
@@ -296,7 +297,7 @@ fn tail_covers_only_the_latest_complete_interleaved_strokes() {
 
 #[tokio::test]
 async fn snapshot_cursor_leaves_a_stroke_and_advances_after_idle() {
-    use drawpile_web::{
+    use rustcanv_web::{
         drawing::{Brush, Sample},
         session::{Batch, Command},
     };
@@ -321,7 +322,7 @@ async fn snapshot_cursor_leaves_a_stroke_and_advances_after_idle() {
     for id in 1..=TOTAL {
         assert!(room.append(batch(id)));
     }
-    room.updated.send_replace(TOTAL);
+    room.updated.send_replace(super::Published::cursor(TOTAL));
     let state = Arc::new(Mutex::new(room));
     let worker = tokio::spawn(build(
         state.clone(),
@@ -347,9 +348,11 @@ async fn snapshot_cursor_leaves_a_stroke_and_advances_after_idle() {
         let mut room = state.lock().await;
         if expected < TOTAL {
             assert!(room.append(batch(TOTAL + 1)));
-            room.updated.send_replace(TOTAL + 1);
+            room.updated
+                .send_replace(super::Published::cursor(TOTAL + 1));
         } else {
-            room.updated.send_replace(usize::MAX);
+            room.updated
+                .send_replace(super::Published::cursor(usize::MAX));
         }
     }
     tokio::time::timeout(Duration::from_secs(2), worker)
@@ -360,7 +363,7 @@ async fn snapshot_cursor_leaves_a_stroke_and_advances_after_idle() {
 
 #[tokio::test]
 async fn oversized_refresh_keeps_an_installable_prefix_and_a_replayable_tail() {
-    use drawpile_web::session::{Batch, Command, Replica};
+    use rustcanv_web::session::{Batch, Command, Replica};
     let mut room = Room::new();
     for id in 1..=REFRESH + 1 {
         assert!(room.append(Batch {
@@ -372,7 +375,8 @@ async fn oversized_refresh_keeps_an_installable_prefix_and_a_replayable_tail() {
     // Simulate a final group whose encoded history exceeds the capacity,
     // without allocating a giant fixture.
     room.history_bytes = wire::MAX_LOG_BYTES + 1;
-    room.updated.send_replace(room.history.len());
+    room.updated
+        .send_replace(super::Published::cursor(room.history.len()));
     let state = Arc::new(Mutex::new(room));
     let budget = Budget {
         workers: Arc::new(Semaphore::new(1)),

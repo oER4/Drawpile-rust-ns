@@ -42,10 +42,10 @@ try {
           });
           const keys = pages.map((_, i) => 40 * round + i + 1);
           const start = performance.now();
-          if (!await window.drawpileStorePages(keys, pages)) throw Error("IDB write failed");
+          if (!await window.rustcanvStorePages(keys, pages)) throw Error("IDB write failed");
           times.push(performance.now() - start);
           if (round % 16 === 0) {
-            const copies = await window.drawpileLoadPages(keys);
+            const copies = await window.rustcanvLoadPages(keys);
             for (const [i, data] of pages.entries()) {
               if (copies[i].length !== data.length || !data.every((v, j) => v === copies[i][j])) {
                 throw Error("IDB readback mismatch");
@@ -60,25 +60,25 @@ try {
       await page.evaluate(async () => {
         const ids = [8000, 8001, 8002, 8003];
         const pages = ids.map((id, i) => new Uint8Array(16000 - i).fill(id & 255));
-        if (!await window.drawpileStorePages(ids, pages)) throw Error("Compressible write failed");
+        if (!await window.rustcanvStorePages(ids, pages)) throw Error("Compressible write failed");
         const order = [2, 0, 3, 2];
-        const copies = await window.drawpileLoadPages(order.map(i => ids[i]));
+        const copies = await window.rustcanvLoadPages(order.map(i => ids[i]));
         for (const [i, data] of copies.entries()) {
           const source = pages[order[i]];
           if (data.buffer.byteLength !== source.length || !source.every((v, j) => v === data[j])) {
             throw Error("Compressed page readback mismatch");
           }
         }
-        window.drawpileDropPage(ids[0]);
-        const [remaining] = await window.drawpileLoadPages([ids[2]]);
+        window.rustcanvDropPage(ids[0]);
+        const [remaining] = await window.rustcanvLoadPages([ids[2]]);
         if (remaining[0] !== pages[2][0]) throw Error("Adjacent compressed page lost");
       });
       // Dropping the first slot must not delete the rest of a shared record.
       await page.evaluate(async () => {
-        const [original] = await window.drawpileLoadPages([2]);
-        window.drawpileDropPage(1);
+        const [original] = await window.rustcanvLoadPages([2]);
+        window.rustcanvDropPage(1);
         await new Promise(resolve => setTimeout(resolve, 1200));
-        const [other, copy] = await window.drawpileLoadPages([40, 2]);
+        const [other, copy] = await window.rustcanvLoadPages([40, 2]);
         if (other.length !== 16384 || !original.every((v, i) => v === copy[i])) {
           throw Error("adjacent page lost after deletion");
         }

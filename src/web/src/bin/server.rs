@@ -5,6 +5,7 @@ fn main() {}
 #[cfg(not(target_arch = "wasm32"))]
 mod server {
     mod assets;
+    mod auth;
     use assets::asset;
     mod history;
     mod snapshots;
@@ -20,7 +21,7 @@ mod server {
         response::{IntoResponse, Response},
         routing::get,
     };
-    use drawpile_web::{
+    use rustcanv_web::{
         document::{Document, LayerChange, MAX_LAYERS},
         session::{Batch, Command},
         wire,
@@ -30,12 +31,13 @@ mod server {
     use std::{
         collections::HashMap,
         sync::Arc,
-        time::{Duration, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 
     const MAX_ROOMS: usize = 128;
     const MAX_FRAME: usize = 16 * 1024;
+    const QUEUE_CAPACITY: usize = 256;
 
     type Rooms = Arc<Mutex<HashMap<String, RoomHandle>>>;
     #[derive(Clone)]
@@ -46,7 +48,14 @@ mod server {
 
     struct Submission {
         batch: Batch,
+        writer: Option<Arc<()>>,
         reject: mpsc::Sender<()>,
+        received: Instant,
+    }
+
+    fn profile_ack() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("RUSTCANV_PROFILE_ACK").as_deref() == Ok("1"))
     }
     #[derive(Clone)]
     struct Server {
@@ -55,15 +64,67 @@ mod server {
         snapshots: snapshots::Budget,
     }
 
+    // Caught-up sockets can clone a committed frame directly from the
+    // notification. Only lagging or unaligned readers need the room lock.
+    struct Published {
+        start: usize,
+        end: usize,
+        frames: Vec<Bytes>,
+    }
+
+    impl Published {
+        const LIVE_BYTES: usize = 64 * 1024;
+
+        fn cursor(end: usize) -> Self {
+            Self {
+                start: end,
+                end,
+                frames: Vec::new(),
+            }
+        }
+
+        fn live(epoch: u64, start: usize, batches: &[Vec<u8>]) -> Self {
+            let end = start + batches.len();
+            // Keep large pastes on the bounded history read path.
+            if batches.iter().map(Vec::len).sum::<usize>() > Self::LIVE_BYTES {
+                return Self::cursor(end);
+            }
+            let frames = batches
+                .chunks(wire::SYNC_LIMIT)
+                .enumerate()
+                .map(|(i, chunk)| {
+                    let offset = start + i * wire::SYNC_LIMIT;
+                    Bytes::from(wire::encode_sync(
+                        epoch,
+                        offset,
+                        offset + chunk.len() == end,
+                        chunk.iter().map(Vec::as_slice),
+                    ))
+                })
+                .collect();
+            Self { start, end, frames }
+        }
+
+        fn frame(&self, offset: usize) -> Option<(usize, Bytes)> {
+            let index = offset.checked_sub(self.start)?;
+            if !index.is_multiple_of(wire::SYNC_LIMIT) {
+                return None;
+            }
+            let frame = self.frames.get(index / wire::SYNC_LIMIT)?;
+            Some(((offset + wire::SYNC_LIMIT).min(self.end), frame.clone()))
+        }
+    }
+
     struct Room {
         epoch: u64,
         history: history::History,
         history_bytes: usize,
         frames: HashMap<usize, Bytes>,
         last_id: HashMap<u64, u64>,
+        writers: HashMap<u64, std::sync::Weak<()>>,
         base_owner: u64,
         layout: Document,
-        updated: watch::Sender<usize>,
+        updated: watch::Sender<Published>,
         snapshot: Option<Arc<snapshots::Snapshot>>,
     }
 
@@ -78,9 +139,10 @@ mod server {
                 history_bytes: 0,
                 frames: HashMap::new(),
                 last_id: HashMap::new(),
+                writers: HashMap::new(),
                 base_owner: 0,
                 layout: Document::default(),
-                updated: watch::channel(0).0,
+                updated: watch::channel(Published::cursor(0)).0,
                 snapshot: None,
             }
         }
@@ -195,31 +257,121 @@ mod server {
     impl RoomHandle {
         fn start(room: Room, log: store::RoomLog, budget: snapshots::Budget) -> Self {
             // A restored history may need several frames before the next live edit.
-            room.updated.send_replace(room.history.len());
+            room.updated
+                .send_replace(Published::cursor(room.history.len()));
             let state = Arc::new(Mutex::new(room));
-            let (queue, receiver) = mpsc::channel(256);
+            let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
             tokio::spawn(snapshots::build(state.clone(), budget));
             tokio::spawn(write_room(state.clone(), log, receiver));
             Self { state, queue }
         }
     }
 
-    // One writer orders the room. Drain only currently queued work, without a
-    // batching delay, and release the room lock while redb commits the group.
+    #[derive(Default)]
+    struct StoragePressure {
+        burst: Option<Instant>,
+        slow: Option<Instant>,
+    }
+
+    impl StoragePressure {
+        fn record(&mut self, stored: Instant, duration: Duration, edits: usize) {
+            if edits >= wire::SYNC_LIMIT {
+                self.burst = Some(stored);
+            }
+            if duration >= Duration::from_millis(4) {
+                self.slow = Some(stored);
+            }
+        }
+
+        fn active(&self, now: Instant) -> bool {
+            self.burst
+                .is_some_and(|at| now - at < Duration::from_secs(1))
+                && self
+                    .slow
+                    .is_some_and(|at| now - at < Duration::from_millis(100))
+        }
+
+        // Time behind the preceding disk flush already counts toward the
+        // collection window. Give confirmed bursts a little more time to
+        // arrive, without making a solitary pen pay for the whole burst.
+        fn deadline(&self, first: Instant, count: usize, now: Instant) -> Option<Instant> {
+            if count >= QUEUE_CAPACITY / 2 || !self.active(now) {
+                return None;
+            }
+            let until = first + Duration::from_millis(if count == 1 { 1 } else { 4 });
+            (now < until).then_some(until)
+        }
+    }
+
+    #[test]
+    fn only_recent_bursts_and_slow_storage_can_delay_a_write() {
+        let start = Instant::now();
+        let mut pressure = StoragePressure::default();
+        pressure.record(start, Duration::from_millis(10), 1);
+        assert!(!pressure.active(start));
+        let burst = start + Duration::from_millis(110);
+        pressure.record(burst, Duration::from_millis(1), 64);
+        assert!(!pressure.active(burst));
+        let slow = burst + Duration::from_millis(10);
+        pressure.record(slow, Duration::from_millis(5), 1);
+        assert!(pressure.active(slow));
+        assert_eq!(
+            pressure.deadline(slow, 1, slow),
+            Some(slow + Duration::from_millis(1))
+        );
+        assert_eq!(
+            pressure.deadline(slow, 32, slow),
+            Some(slow + Duration::from_millis(4))
+        );
+        assert_eq!(pressure.deadline(slow, 128, slow), None);
+        assert_eq!(pressure.deadline(burst, 1, slow), None);
+        assert_eq!(pressure.deadline(burst, 32, slow), None);
+        assert!(!pressure.active(slow + Duration::from_millis(100)));
+        let quiet = burst + Duration::from_secs(1);
+        pressure.record(quiet, Duration::from_millis(5), 1);
+        assert!(!pressure.active(quiet));
+    }
+
+    // One writer orders the room. Release the room lock while redb commits.
     async fn write_room(
         state: Arc<Mutex<Room>>,
         log: store::RoomLog,
         mut queue: mpsc::Receiver<Submission>,
     ) {
-        const COMMIT_LIMIT: usize = 128;
-        let mut submissions = Vec::with_capacity(COMMIT_LIMIT);
-        let mut group = Vec::with_capacity(COMMIT_LIMIT);
-        let mut latest = HashMap::with_capacity(COMMIT_LIMIT);
-        while queue.recv_many(&mut submissions, COMMIT_LIMIT).await > 0 {
+        // If a disk flush stalls, drain the entire bounded backlog on the
+        // next commit without growing the queue.
+        let mut submissions = Vec::with_capacity(QUEUE_CAPACITY);
+        let mut group = Vec::with_capacity(QUEUE_CAPACITY);
+        let mut writers = Vec::new();
+        let mut latest = HashMap::with_capacity(QUEUE_CAPACITY);
+        let mut pressure = StoragePressure::default();
+        while queue.recv_many(&mut submissions, QUEUE_CAPACITY).await > 0 {
+            let received = submissions[0].received;
+            while let Some(until) = pressure.deadline(received, submissions.len(), Instant::now()) {
+                let remaining = QUEUE_CAPACITY - submissions.len();
+                match tokio::time::timeout_at(
+                    until.into(),
+                    queue.recv_many(&mut submissions, remaining),
+                )
+                .await
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let dequeued = profile_ack().then(Instant::now);
             let room = state.lock().await;
             let mut layout = room.layout.clone();
             latest.clear();
-            for Submission { batch, reject } in submissions.drain(..) {
+            // Keep the writer slot until the last queued edit is committed.
+            // A new tab must start from the committed sequence number.
+            for Submission {
+                batch,
+                reject,
+                writer,
+                ..
+            } in submissions.drain(..)
+            {
                 let id = latest
                     .entry(batch.client)
                     .or_insert_with(|| room.last_id.get(&batch.client).copied().unwrap_or(0));
@@ -231,6 +383,9 @@ mod server {
                     continue;
                 }
                 *id = batch.id;
+                if let Some(writer) = writer {
+                    writers.push(writer);
+                }
                 group.push(batch);
             }
             if group.is_empty() {
@@ -240,7 +395,7 @@ mod server {
             let epoch = room.epoch;
             let base_owner = room.base_owner;
             if offset + group.len() > wire::MAX_BATCHES {
-                room.updated.send_replace(usize::MAX);
+                room.updated.send_replace(Published::cursor(usize::MAX));
                 return;
             }
             let remaining = wire::MAX_LOG_BYTES.saturating_sub(room.history_bytes);
@@ -253,22 +408,46 @@ mod server {
                 if encoded.iter().map(|b| b.len() + 2).sum::<usize>() > remaining {
                     return Err(std::io::Error::other("room log full"));
                 }
-                log.save(epoch, base_owner, offset, &encoded)?;
-                std::io::Result::Ok((group, encoded))
+                let saved = log.save(epoch, base_owner, offset, &encoded)?;
+                let stored = Instant::now();
+                std::io::Result::Ok((group, encoded, saved, stored))
             })
-            .await;
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|result| result);
             let mut room = state.lock().await;
             match result {
-                Ok(Ok((batches, encoded))) => {
+                Ok((batches, encoded, saved, stored)) => {
+                    let store::Saved {
+                        published,
+                        commit,
+                        insert_us,
+                        records,
+                    } = saved;
+                    pressure.record(stored, stored - commit, encoded.len());
                     group = batches;
                     for (batch, bytes) in group.drain(..).zip(encoded) {
                         room.append_encoded(batch, bytes);
                     }
-                    room.updated.send_replace(room.history.len());
+                    writers.clear();
+                    debug_assert_eq!(published.end, room.history.len());
+                    room.updated.send_replace(published);
+                    if let Some(dequeued) = dequeued {
+                        let end = room.history.len();
+                        drop(room);
+                        // Match the echoed sequence range without logging user data.
+                        println!(
+                            "ack {offset} {end} {} {} {} {} {insert_us} {records}",
+                            dequeued.saturating_duration_since(received).as_micros(),
+                            (commit - dequeued).as_micros(),
+                            (stored - commit).as_micros(),
+                            stored.elapsed().as_micros()
+                        );
+                    }
                 }
-                error => {
-                    eprintln!("Unable to store room history: {error:?}");
-                    room.updated.send_replace(usize::MAX);
+                Err(error) => {
+                    eprintln!("Unable to store room history: {error}");
+                    room.updated.send_replace(Published::cursor(usize::MAX));
                     return;
                 }
             }
@@ -277,7 +456,7 @@ mod server {
 
     #[test]
     fn permissions_are_checked_for_every_command_in_commit_order() {
-        use drawpile_web::raster::{Bucket, Raster};
+        use rustcanv_web::raster::{Bucket, Raster};
         let mut layout = Document::default();
         let batch = |client, commands| Batch {
             client,
@@ -308,12 +487,12 @@ mod server {
             Command::ChangeLayer(0, LayerChange::Visible(false)),
             Command::ChangeLayer(
                 10,
-                LayerChange::Blend(drawpile_web::document::Blend::Overlay),
+                LayerChange::Blend(rustcanv_web::document::Blend::Overlay),
             ),
             Command::LayerPoint(
                 0,
                 Default::default(),
-                drawpile_web::drawing::Sample {
+                rustcanv_web::drawing::Sample {
                     x: 1.,
                     y: 1.,
                     pressure: 1.,
@@ -337,8 +516,87 @@ mod server {
     }
 
     #[test]
+    fn published_frames_match_history_and_fall_back_for_missed_updates() {
+        let mut room = Room::new();
+        let count = 2 * wire::SYNC_LIMIT + 1;
+        let mut encoded = Vec::new();
+        for i in 0..=count {
+            let batch = Batch {
+                client: 1,
+                id: (i + 1) as u64,
+                commands: vec![Command::End],
+            };
+            if i > 0 {
+                encoded.push(wire::encode_batch(&batch));
+            }
+            assert!(room.append(batch));
+        }
+        let live = Published::live(room.epoch, 1, &encoded);
+        assert_eq!(live.end, room.history.len());
+        assert!(live.frame(0).is_none());
+        assert!(live.frame(2).is_none());
+        assert!(live.frame(live.end).is_none());
+        for offset in (1..live.end).step_by(wire::SYNC_LIMIT) {
+            let (end, frame) = live.frame(offset).unwrap();
+            assert_eq!(frame.as_ptr(), live.frame(offset).unwrap().1.as_ptr());
+            assert_eq!((end, frame), room.frame(offset));
+        }
+        let large = Published::live(room.epoch, 1, &[vec![0; 65537]]);
+        assert_eq!(large.end, 2);
+        assert!(large.frame(1).is_none());
+        assert!(Published::cursor(usize::MAX).frame(0).is_none());
+    }
+
+    #[tokio::test]
+    async fn blocked_storage_never_acknowledges_early_and_drains_one_full_queue() {
+        let db = redb::Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .unwrap();
+        let log = store::RoomLog {
+            name: "blocked".into(),
+            db: Arc::new(db),
+        };
+        let blocker = log.db.begin_write().unwrap();
+        let room = Room::new();
+        let updates = room.updated.subscribe();
+        let state = Arc::new(Mutex::new(room));
+        let (tx, rx) = mpsc::channel(QUEUE_CAPACITY);
+        let (reject, _rejected) = mpsc::channel(1);
+        let submit = |id| Submission {
+            writer: None,
+            batch: Batch {
+                client: 1,
+                id,
+                commands: vec![Command::End],
+            },
+            reject: reject.clone(),
+            received: Instant::now(),
+        };
+        tx.try_send(submit(1)).unwrap();
+        let writer = tokio::spawn(write_room(state.clone(), log.clone(), rx));
+        // Sending the last item requires the writer to have taken the first.
+        // Let that first write block on redb before filling the backlog.
+        while tx.capacity() < QUEUE_CAPACITY {
+            tokio::task::yield_now().await;
+        }
+        for n in 0..QUEUE_CAPACITY {
+            tx.try_send(submit(n as u64 + 2)).unwrap();
+        }
+        assert!(!updates.has_changed().unwrap());
+        assert_eq!(state.lock().await.history.len(), 0);
+        drop(tx);
+        blocker.abort().unwrap();
+        writer.await.unwrap();
+        let end = QUEUE_CAPACITY + 1;
+        assert_eq!((updates.borrow().start, updates.borrow().end), (1, end));
+        let restored = log.load().unwrap();
+        assert_eq!(restored.history.len(), end);
+        assert_eq!(restored.last_id[&1], end as u64);
+    }
+
+    #[test]
     fn room_rejects_bad_batches_and_ignores_retries() {
-        use drawpile_web::session::Command;
+        use rustcanv_web::session::Command;
         let mut room = Room::new();
         let batch = Batch {
             client: 1,
@@ -435,6 +693,7 @@ mod server {
 
     async fn upgrade(
         State(server): State<Server>,
+        member: Option<axum::Extension<auth::Member>>,
         Path(name): Path<String>,
         Query(cursor): Query<Cursor>,
         headers: HeaderMap,
@@ -443,7 +702,12 @@ mod server {
         let origin = headers.get(header::ORIGIN).and_then(|s| s.to_str().ok());
         let host = headers.get(header::HOST).and_then(|s| s.to_str().ok());
         if !host.is_some_and(|host| {
-            origin == Some(&format!("https://{host}")) || origin == Some(&format!("http://{host}"))
+            let local = host
+                .split(':')
+                .next()
+                .is_some_and(|h| matches!(h, "localhost" | "127.0.0.1"));
+            origin == Some(&format!("https://{host}"))
+                || ((member.is_none() || local) && origin == Some(&format!("http://{host}")))
         }) {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -455,12 +719,19 @@ mod server {
         {
             return StatusCode::BAD_REQUEST.into_response();
         }
+        let account = member.map(|member| member.identity(&name));
         let mut rooms = server.rooms.lock().await;
         if rooms.len() >= MAX_ROOMS && !rooms.contains_key(&name) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         let log = store::RoomLog {
-            name: name.clone(),
+            // A colon cannot occur in a public room name. Never expose hard
+            // rooms if the same database is later started in local mode.
+            name: if account.is_some() {
+                format!("hard:{name}")
+            } else {
+                name.clone()
+            },
             db: server.db,
         };
         let room = if let Some(room) = rooms.get(&name).filter(|room| !room.queue.is_closed()) {
@@ -476,23 +747,48 @@ mod server {
         };
         ws.max_message_size(MAX_FRAME)
             .max_frame_size(MAX_FRAME)
-            .on_upgrade(move |socket| connection(socket, room, cursor))
+            .on_upgrade(move |socket| connection(socket, room, cursor, account))
     }
 
-    async fn connection(mut socket: WebSocket, room: RoomHandle, cursor: Cursor) {
+    async fn connection(
+        mut socket: WebSocket,
+        room: RoomHandle,
+        cursor: Cursor,
+        account: Option<(String, u64)>,
+    ) {
         let Ok(Some(Ok(Message::Text(key)))) =
             tokio::time::timeout(Duration::from_secs(5), socket.recv()).await
         else {
             return;
         };
-        if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return;
-        }
-        // Only the public identifier appears in the shared log.
-        let hash = Sha256::digest(key.as_bytes());
-        let client = u64::from_le_bytes(hash[..8].try_into().unwrap()).max(1);
+        let (client, writer) = if let Some((expected, client)) = account {
+            if key.as_str() != expected {
+                close(&mut socket, 4001, "Account changed").await;
+                return;
+            }
+            (client, Some(Arc::new(())))
+        } else {
+            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                close(&mut socket, 1008, "Invalid member key").await;
+                return;
+            }
+            let hash = Sha256::digest(key.as_bytes());
+            (
+                u64::from_le_bytes(hash[..8].try_into().unwrap()).max(1),
+                None,
+            )
+        };
         let (mut updates, mut offset, snapshot, identity) = {
             let mut room = room.state.lock().await;
+            if let Some(writer) = &writer {
+                room.writers.retain(|_, w| w.strong_count() > 0);
+                if room.writers.contains_key(&client) {
+                    drop(room);
+                    close(&mut socket, 4009, "Room already open for this account").await;
+                    return;
+                }
+                room.writers.insert(client, Arc::downgrade(writer));
+            }
             if room.base_owner == 0 && room.history.len() == 0 {
                 room.base_owner = client;
             }
@@ -536,17 +832,27 @@ mod server {
             }
         }
         let mut initial = true;
-        let catchup_to = if cursor.packed { *updates.borrow() } else { 0 };
+        let catchup_to = if cursor.packed {
+            updates.borrow().end
+        } else {
+            0
+        };
         let mut ping = tokio::time::interval(Duration::from_secs(20));
         ping.tick().await;
         let mut last_seen = tokio::time::Instant::now();
         loop {
-            let latest = *updates.borrow_and_update();
+            let (latest, shared) = {
+                let update = updates.borrow_and_update();
+                (update.end, update.frame(offset))
+            };
             if latest == usize::MAX {
                 break;
             }
             if initial || latest > offset {
-                let (end, frame) = outgoing(&room.state, offset, catchup_to).await;
+                let (end, frame) = match shared {
+                    Some(frame) => frame,
+                    None => outgoing(&room.state, offset, catchup_to).await,
+                };
                 let message = Message::Binary(frame);
                 offset = end;
                 initial = false;
@@ -572,7 +878,8 @@ mod server {
                         Some(Ok(Message::Binary(bytes))) => {
                             let Some(batch) = wire::decode_batch(&bytes) else { break };
                             if batch.client != client { break; }
-                            if room.queue.send(Submission { batch, reject: reject.clone() }).await.is_err() { break; }
+                            let received = Instant::now();
+                            if room.queue.send(Submission { batch, writer: writer.clone(), reject: reject.clone(), received }).await.is_err() { break; }
                         }
                         Some(Ok(Message::Pong(_) | Message::Ping(_))) => {}
                         Some(Ok(Message::Text(_))) => break,
@@ -581,16 +888,30 @@ mod server {
                 }
             }
         }
+        close(&mut socket, 1008, "Invalid operation or room full").await;
+    }
+
+    async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
         let _ = socket
             .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-                code: 1008,
-                reason: "Invalid operation or room full".into(),
+                code,
+                reason: reason.into(),
             })))
             .await;
     }
 
+    // Existing installations must not silently switch to anonymous access
+    // or open an empty database on upgrade. Prefer the new configuration.
+    fn setting(name: &str) -> Option<std::ffi::OsString> {
+        std::env::var_os(format!("RUSTCANV_{name}"))
+            .or_else(|| std::env::var_os(format!("DRAWPILE_{name}")))
+    }
+
     pub async fn run() -> std::io::Result<()> {
-        let address = std::env::var("DRAWPILE_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
+        let address = setting("ADDR")
+            .unwrap_or_else(|| "127.0.0.1:8080".into())
+            .into_string()
+            .map_err(|_| std::io::Error::other("invalid RUSTCANV_ADDR"))?;
         // Both workspace and package launches must see the same existing rooms.
         // A standalone installation keeps dist/ and data/ in the working directory.
         let package = std::path::Path::new("src/web");
@@ -600,14 +921,20 @@ mod server {
             std::path::Path::new(".")
         };
         let dist = root.join("dist");
-        let path = std::env::var_os("DRAWPILE_DB")
+        let hard = auth::hard_enabled()?;
+        let index = if hard {
+            auth::index(&dist)?
+        } else {
+            asset(&dist, "index.html", "text/html; charset=utf-8")?
+        };
+        let path = setting("DB")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.join("data/rooms.redb"));
         let app = Router::new()
-            .route("/", asset(&dist, "index.html", "text/html; charset=utf-8")?)
+            .route("/", index)
             .route(
-                "/drawpile.js",
-                asset(&dist, "drawpile.js", "text/javascript")?,
+                "/rustcanv.js",
+                asset(&dist, "rustcanv.js", "text/javascript")?,
             )
             .route(
                 "/history.js",
@@ -618,8 +945,8 @@ mod server {
                 asset(&dist, "export-worker.js", "text/javascript")?,
             )
             .route(
-                "/drawpile_bg.wasm",
-                asset(&dist, "drawpile_bg.wasm", "application/wasm")?,
+                "/rustcanv_bg.wasm",
+                asset(&dist, "rustcanv_bg.wasm", "application/wasm")?,
             )
             .route("/ws/{room}", get(upgrade))
             .with_state(Server {
@@ -630,6 +957,11 @@ mod server {
                     memory: Arc::new(Semaphore::new(128)),
                 },
             });
+        let app = if hard {
+            app.layer(axum::middleware::from_fn(auth::require_member))
+        } else {
+            app
+        };
         let listener = tokio::net::TcpListener::bind(address).await?;
         println!("http://{}", listener.local_addr()?);
         axum::serve(listener, app).await

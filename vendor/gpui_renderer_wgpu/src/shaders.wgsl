@@ -574,7 +574,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     let quad = load_quad(instance_id);
 
     var out = QuadVarying();
-    // Drawpile Web sets depth_scale to zero and draws every quad in order.
+    // rustcanv sets depth_scale to zero and draws every quad in order.
     if (globals.depth_scale > 0.0 && is_opaque_rectangle(quad)) {
         out.position = CULLED_POSITION;
         return out;

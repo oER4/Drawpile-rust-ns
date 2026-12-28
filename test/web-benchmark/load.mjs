@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomUUID, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { monitorEventLoopDelay } from "node:perf_hooks";
+import { createInterface } from "node:readline";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, cpus } from "node:os";
 import { resolve } from "node:path";
@@ -13,31 +15,44 @@ import { PNG } from "pngjs";
 import { monitorMemory } from "./server-memory.mjs";
 import { browserMemory } from "./browser-memory.mjs";
 import { profileWebGL } from "./gl-profile.mjs";
-const glProfile = process.env.DRAWPILE_PROFILE_GL === "1";
 import { startJoinProbe, joinTimeline } from "./join-probe.mjs";
+import { startPresentation } from "./presentation.mjs";
 import { frameCounts } from "./frame-pauses.mjs";
 
+const glProfile = process.env.RUSTCANV_PROFILE_GL === "1";
+const profileAck = process.env.RUSTCANV_PROFILE_ACK === "1";
+const commits = [];
+const echoes = profileAck ? new Float64Array(1048576) : null;
+const glOptions = {split: process.env.RUSTCANV_GL_SPLIT === "1",
+  ...(process.env.RUSTCANV_GL_ALPHA != null && {alpha: process.env.RUSTCANV_GL_ALPHA === "1"}),
+  period: Number(process.env.RUSTCANV_GL_PERIOD ?? 31)};
+assert(Number.isSafeInteger(glOptions.period) && glOptions.period > 0);
+const diskProfile = process.env.RUSTCANV_DISK_PROFILE === "1";
+const testCacheExpiry = process.env.RUSTCANV_TEST_CACHE_EXPIRY === "1";
 const sizes = process.argv.slice(2).map(Number);
+assert(!profileAck || sizes.length === 1, "ACK profiling needs a single writer count");
 if (!sizes.length) sizes.push(8, 32, 64, 128);
-const cycles = Number(process.env.DRAWPILE_LOAD_CYCLES ?? 1);
-const stressUndo = process.env.DRAWPILE_LOAD_UNDO === "1";
-const activePen = process.env.DRAWPILE_LOAD_PEN === "1";
+const cycles = Number(process.env.RUSTCANV_LOAD_CYCLES ?? 1);
+const stressUndo = process.env.RUSTCANV_LOAD_UNDO === "1";
+const activePen = process.env.RUSTCANV_LOAD_PEN === "1";
 // Nine layers at peak belong to the editor, including its temporary copy.
 assert(sizes.every(n => Number.isInteger(n) && n >= 1 && n + 9 + Number(activePen) <= 255));
-const pattern = process.env.DRAWPILE_LOAD_PATTERN ?? "sweep";
+const pattern = process.env.RUSTCANV_LOAD_PATTERN ?? "sweep";
 assert(["sweep", "sketch"].includes(pattern));
 assert(Number.isInteger(cycles) && cycles > 0);
-const ticks = 60 * cycles, interval = Number(process.env.DRAWPILE_LOAD_INTERVAL_MS ?? 100);
+const ticks = 60 * cycles, interval = Number(process.env.RUSTCANV_LOAD_INTERVAL_MS ?? 100);
 assert(Number.isInteger(interval) && interval >= 100 && interval <= 1000
   && 6000 % interval === 0 && (ticks * interval) % 6000 === 0,
   "Choose 100–1000 ms dividing 6000 evenly and a whole number of 6 s windows");
 const windowTicks = 6000 / interval;
-const joinSeconds = Number(process.env.DRAWPILE_LOAD_JOIN_SECONDS ?? 0);
-const joinProcess = process.env.DRAWPILE_LOAD_JOIN_PROCESS ?? "shared";
+const joinSeconds = Number(process.env.RUSTCANV_LOAD_JOIN_SECONDS ?? 0);
+const joinProcess = process.env.RUSTCANV_LOAD_JOIN_PROCESS ?? "shared";
+assert(!diskProfile || (sizes.length === 1 && joinProcess === "tab" && joinSeconds > 0),
+  "Use one workload and a same-profile tab join for the disk profile");
 assert(["shared", "separate", "tab", "prepared"].includes(joinProcess)
   && (joinSeconds || joinProcess === "shared"), "Choose shared, separate, tab or prepared for a live join");
-const graphics = process.env.DRAWPILE_LOAD_GRAPHICS ?? "default";
-const joinGraphics = process.env.DRAWPILE_LOAD_JOIN_GRAPHICS ?? graphics;
+const graphics = process.env.RUSTCANV_LOAD_GRAPHICS ?? "default";
+const joinGraphics = process.env.RUSTCANV_LOAD_JOIN_GRAPHICS ?? graphics;
 for (const mode of [graphics, joinGraphics]) {
   assert(["default", "auto", "webgl2", "select-webgl2"].includes(mode), "Choose default, auto, webgl2 or select-webgl2");
 }
@@ -46,15 +61,20 @@ const joinTick = Math.ceil(joinSeconds * 1000 / interval);
 assert(Number.isSafeInteger(joinSeconds) && joinSeconds >= 0
   && (!joinSeconds || joinTick + windowTicks <= ticks),
   "Choose an integer join time in seconds leaving at least 6 s of drawing");
-// The browser pen stays on the frame clock as simulated writers slow down.
+// The default pen stays on the frame clock. A timer-driven raw pen can
+// exercise browser input while a new tab suppresses frame callbacks.
+const rawPen = process.env.RUSTCANV_LOAD_RAW_PEN === "1";
+const rawInterval = Number(process.env.RUSTCANV_RAW_INTERVAL_MS ?? 16);
+assert([8,16].includes(rawInterval), "Choose 8 or 16 ms for raw pen sampling");
+assert(!rawPen || activePen, "Raw input requires RUSTCANV_LOAD_PEN=1");
 const penBudget = activePen ? 1 + Math.ceil(ticks * interval * 80 / 1000) : 0;
 assert(sizes.every(n => n * (ticks + 1) + 13 * cycles + 3 + penBudget <= 1048576), "Workload exceeds the room history limit");
-const dir = process.env.DRAWPILE_WEB_ROOT ? resolve(process.env.DRAWPILE_WEB_ROOT)
+const dir = process.env.RUSTCANV_WEB_ROOT ? resolve(process.env.RUSTCANV_WEB_ROOT)
   : fileURLToPath(new URL("../../src/web/", import.meta.url));
 mkdirSync("results", { recursive: true });
 const out = resolve(mkdtempSync("results/load-"));
-const replaySource = process.env.DRAWPILE_REPLAY_SOURCE;
-const projectSource = process.env.DRAWPILE_PROJECT_SOURCE;
+const replaySource = process.env.RUSTCANV_REPLAY_SOURCE;
+const projectSource = process.env.RUSTCANV_PROJECT_SOURCE;
 assert(!joinSeconds || (!projectSource && !replaySource), "Joining during drawing requires a live run");
 assert(!projectSource || (!replaySource && /^load-[a-zA-Z0-9_-]+$/.test(projectSource)),
   "Expected one saved project directory and no room replay");
@@ -65,12 +85,12 @@ if (replaySource) {
   const report = JSON.parse(readFileSync(resolve(source, "report.json"), "utf8"));
   const run = report.runs.find(run => run.writers === sizes[0]);
   assert(run && sizes.length === 1, "Choose a single writer count from the saved run");
-  const room = process.env.DRAWPILE_REPLAY_ROOM ?? run.room;
-  assert(/^[a-f0-9-]{36}$/.test(room), "Supply DRAWPILE_REPLAY_ROOM for older reports");
+  const room = process.env.RUSTCANV_REPLAY_ROOM ?? run.room;
+  assert(/^[a-f0-9-]{36}$/.test(room), "Supply RUSTCANV_REPLAY_ROOM for older reports");
   fixture = { room, minimum: run.batches };
   copyFileSync(resolve(source, "rooms.redb"), resolve(out, "rooms.redb"));
 }
-const executable = process.env.DRAWPILE_SERVER || "target/release/server";
+const executable = process.env.RUSTCANV_SERVER || "target/release/server";
 const binary = process.platform === "win32" && !/\.exe$/i.test(executable) ? executable + ".exe" : executable;
 function fingerprint(path) {
   try {
@@ -80,16 +100,18 @@ function fingerprint(path) {
   }
 }
 const metadata = {
-  glProfile,
+  glProfile, glOptions, diskProfile, testCacheExpiry, profileAck,
   started: new Date().toISOString(), node: process.version, platform: process.platform,
-  serverSha256: fingerprint(binary), wasmSha256: fingerprint("dist/drawpile_bg.wasm"),
+  serverSha256: fingerprint(binary), wasmSha256: fingerprint("dist/rustcanv_bg.wasm"),
+  glueSha256: fingerprint("dist/rustcanv.js"),
   indexSha256: fingerprint("dist/index.html"), workerSha256: fingerprint("dist/export-worker.js"),
   historySha256: fingerprint("dist/history.js"),
-  sizes, pattern, cycles, interval, stressUndo, activePen, joinSeconds, joinProcess, graphics, joinGraphics, replaySource, projectSource,
+  sizes, pattern, cycles, interval, stressUndo, activePen, rawPen, rawInterval,
+  present: process.env.RUSTCANV_PRESENT === "1", joinSeconds, joinProcess, graphics, joinGraphics, replaySource, projectSource,
 };
 writeFileSync(resolve(out, "run.json"), JSON.stringify(metadata, null, 2));
 const server = spawn(executable, [], {
-  cwd: dir, env: { ...process.env, DRAWPILE_ADDR: "127.0.0.1:0", DRAWPILE_DB: resolve(out, "rooms.redb") },
+  cwd: dir, env: { ...process.env, RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: resolve(out, "rooms.redb") },
   stdio: ["ignore", "pipe", "inherit"],
 });
 
@@ -204,6 +226,7 @@ async function connect(url, name, sent, latency) {
       if (sender === client) {
         const key = client + ":" + id;
         latency.push(now - sent.get(key));
+        if (echoes) echoes[peer.offset] = latency.at(-1);
         sent.delete(key);
       }
       peer.offset++;
@@ -222,7 +245,7 @@ async function connect(url, name, sent, latency) {
 }
 
 async function prepareGraphics(page, preference = graphics) {
-  if (glProfile) await page.addInitScript(profileWebGL);
+  if (glProfile) await page.addInitScript(profileWebGL, glOptions);
   await page.addInitScript(mode => {
     if (mode === "webgl2") Object.defineProperty(navigator, "gpu", { value: undefined });
     // Record which GPUI backend actually opened the drawing surface. Do not
@@ -252,7 +275,10 @@ async function observe(browser, url, name, traceStartup = false, context = null,
   await prepareGraphics(page, preference);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.addInitScript(() => {
+  await page.addInitScript(collectPen => {
+    const pending = new Map();
+    let penClient;
+    if (collectPen) window.penEchoes = [];
     const stats = window.stats = { offset: 0, ready: false, calls: [], gaps: [], longTasks: [], bytes: 0,
       replay: { frames: 0, packedFrames: 0, ms: 0, maxMs: 0 } };
     const decoder = new TextDecoder();
@@ -261,7 +287,7 @@ async function observe(browser, url, name, traceStartup = false, context = null,
     const put = IDBObjectStore.prototype.put;
     stats.historyWrites = { logical: 0, stored: 0, records: 0, compressed: 0 };
     IDBObjectStore.prototype.put = function(value, ...args) {
-      if (this.name === "pages" && this.transaction.db.name.startsWith("drawpile-scratch-")) {
+      if (this.name === "pages" && this.transaction.db.name.startsWith("rustcanv-scratch-")) {
         const w = stats.historyWrites;
         w.records++;
         if (Array.isArray(value)) {
@@ -285,6 +311,10 @@ async function observe(browser, url, name, traceStartup = false, context = null,
     function frame(now) {
       stats.probe?.raf();
       if (last && stats.recording) stats.gaps.push(now - last);
+      if (last && !stats.joined && stats.clickedMs != null && now > stats.clickedMs) {
+        stats.afterClickMaxGapMs = Math.max(stats.afterClickMaxGapMs ?? 0, now - Math.max(last, stats.clickedMs));
+        if (document.body.hasAttribute("data-painting")) stats.paintFrames = (stats.paintFrames ?? 0) + 1;
+      }
       if (last && !stats.joined && now - last > (stats.startupMaxGapMs ?? 0)) {
         stats.startupMaxGapMs = now - last;
         stats.longestStartupGap = [last, now];
@@ -298,6 +328,12 @@ async function observe(browser, url, name, traceStartup = false, context = null,
     requestAnimationFrame(frame);
     window.WebSocket = class extends WebSocket {
       send(data) {
+        if (collectPen && stats.recording && typeof data !== "string") {
+          const view = ArrayBuffer.isView(data)
+            ? new DataView(data.buffer, data.byteOffset, data.byteLength) : new DataView(data);
+          penClient = view.getBigUint64(0, true);
+          pending.set(view.getBigUint64(8, true), performance.now());
+        }
         super.send(data);
         if (typeof data !== "string") stats.sent++;
       }
@@ -333,6 +369,11 @@ async function observe(browser, url, name, traceStartup = false, context = null,
             offset += data.getUint16(13, true);
           }
           for (let i = 13; !packed && i < data.byteLength; i += 2 + data.getUint16(i, true)) {
+            if (pending.size && data.getBigUint64(i + 2, true) === penClient) {
+              const id = data.getBigUint64(i + 10, true);
+              const sent = pending.get(id);
+              if (pending.delete(id)) window.penEchoes.push([offset, start - sent]);
+            }
             offset++;
             if (!stats.recording || data.getUint8(i + 18) !== 0) continue;
             const commands = JSON.parse(decoder.decode(new Uint8Array(event.data, i + 19, data.getUint16(i, true) - 17)));
@@ -366,7 +407,7 @@ async function observe(browser, url, name, traceStartup = false, context = null,
         };
       }
     };
-  });
+  }, profileAck && activePen);
   if (traceStartup) await page.addInitScript(() => {
     document.addEventListener("click", event => {
       if (event.target.closest("#startup button")) window.stats.clickedMs = performance.now();
@@ -406,20 +447,22 @@ async function join(page, address, preference = graphics) {
     const { bytes, checkpoint, firstReady, offset, replay } = window.stats;
     window.stats.joined = true;
     const wasmRequests = performance.getEntriesByType("resource")
-      .filter(entry => new URL(entry.name).pathname.endsWith("/drawpile_bg.wasm"))
+      .filter(entry => new URL(entry.name).pathname.endsWith("/rustcanv_bg.wasm"))
       .map(({transferSize, encodedBodySize}) => ({transferSize, encodedBodySize}));
     return { bytes, checkpoint, firstReady, offset, replay, startupMaxGapMs: window.stats.startupMaxGapMs,
       wasmRequests, syncMaxGapMs: window.stats.syncMaxGapMs,
       startup: {
-        runtimeMs: performance.getEntriesByName("drawpile-runtime-ready")[0]?.startTime,
+        runtimeMs: performance.getEntriesByName("rustcanv-runtime-ready")[0]?.startTime,
         contextMs: window.firstContextMs,
-        deviceMs: performance.getEntriesByName("drawpile-device-ready")[0]?.startTime,
-        pipelinesMs: performance.getEntriesByName("drawpile-pipelines-ready")[0]?.startTime,
+        deviceMs: performance.getEntriesByName("rustcanv-device-ready")[0]?.startTime,
+        pipelinesMs: performance.getEntriesByName("rustcanv-pipelines-ready")[0]?.startTime,
         pipelineStarts: performance.getEntriesByType("mark")
-          .filter(e => e.name.startsWith("drawpile-pipeline-"))
-          .map(e => [e.name.slice("drawpile-pipeline-".length), e.startTime]),
-        windowMs: performance.getEntriesByName("drawpile-window-ready")[0]?.startTime,
+          .filter(e => e.name.startsWith("rustcanv-pipeline-"))
+          .map(e => [e.name.slice("rustcanv-pipeline-".length), e.startTime]),
+        windowMs: performance.getEntriesByName("rustcanv-window-ready")[0]?.startTime,
         firstBinaryMs: window.stats.firstBinaryMs,
+        afterClickMaxGapMs: window.stats.afterClickMaxGapMs,
+        paintFrames: window.stats.paintFrames ?? 0,
         longestGap: window.stats.longestStartupGap,
       },
       renderer: window.benchmarkRenderer, wasmBytes: window.benchmarkMemory.buffer.byteLength,
@@ -435,6 +478,7 @@ async function join(page, address, preference = graphics) {
 // The sending loop must continue on its own schedule while the additional
 // browser starts, catches up, and renders its first complete canvas.
 async function joinWhileDrawing(browser, url, name, live, latency, start, prepared) {
+  const finish = await startPresentation(live.page);
   const beganMs = performance.now() - start;
   await live.page.evaluate(startJoinProbe);
   const from = await live.page.evaluate(() => {
@@ -469,7 +513,7 @@ async function joinWhileDrawing(browser, url, name, live, latency, start, prepar
         .map(([name, v]) => [name, { count: v.length, ...summary(v) }])),
       acknowledgements: acks.length, ackMs: summary(acks) } };
   if (activePen) assert(during.sent > 0, "incumbent pen stopped sending during join");
-  return { page, errors, report };
+  return { page, errors, report, decode: finish && await finish() };
 }
 
 async function exportPng({page, localMode = false}) {
@@ -569,7 +613,7 @@ async function openProject(browser, url, path, png, mode) {
 // First render without snapshots to get an independent pixel reference.
 async function replayRoom(browser, url, { room, minimum }) {
   const runs = [];
-  const projects = process.env.DRAWPILE_REPLAY_PROJECT === "1";
+  const projects = process.env.RUSTCANV_REPLAY_PROJECT === "1";
   for (const mode of projects ? ["packed-log", "checkpoint"] : ["log", "packed-log", "checkpoint"]) {
     const { page, errors, ...metrics } = await observe(browser, url,
       room + (mode === "checkpoint" ? "" : "&checkpoint=false") + (mode === "log" ? "&packed=false" : ""));
@@ -603,7 +647,7 @@ async function storageRecovery(browser, url) {
   await blocked.addInitScript(() => {
     const open = IDBFactory.prototype.open;
     IDBFactory.prototype.open = function (name, ...options) {
-      if (name.startsWith("drawpile-scratch-")) {
+      if (name.startsWith("rustcanv-scratch-")) {
         window.deniedStorage = true;
         throw new DOMException("Test storage denial", "SecurityError");
       }
@@ -631,7 +675,7 @@ async function storageRecovery(browser, url) {
   assert.equal(await reference.page.evaluate(() => window.benchmarkHistoryOffloaded()), 0);
   await live.page.waitForFunction(() => window.benchmarkHistoryOffloaded() > 0);
   await live.page.evaluate(async () => {
-    const [scratch] = (await indexedDB.databases()).filter(d => d.name.startsWith("drawpile-scratch-"));
+    const [scratch] = (await indexedDB.databases()).filter(d => d.name.startsWith("rustcanv-scratch-"));
     const db = await new Promise((resolve, reject) => {
       const open = indexedDB.open(scratch.name);
       open.onsuccess = () => resolve(open.result);
@@ -728,19 +772,22 @@ async function run(browser, url, count) {
   await waitFor(() => peers.every(p => p.offset === count + 1), "personal layers");
   // A page from browser.newPage owns its implicit context exclusively.
   // Create an explicit context when exercising a second tab in that profile.
-  const profile = joinProcess === "tab"
+  const profile = diskProfile ? persistent : joinProcess === "tab"
     ? await browser.newContext({ viewport: { width: 1280, height: 800 } }) : null;
-  const live = await observe(browser, url, name, false, profile);
+  const live = await observe(browser, url, name, false, profile, persistent?.pages()[0]);
   // Include the cost of the empty window in memory samples. Only its
-  // creation is outside the timed run. No visit to Drawpile until joinTick.
+  // creation is outside the timed run. No visit to rustcanv until joinTick.
   const prepared = joinProcess === "prepared"
     ? await browser.newPage({ viewport: { width: 1280, height: 800 } }) : null;
   const memorySession = await live.page.context().newCDPSession(live.page);
   const chromeStart = await chromeMemory.sample();
   const before = resources();
   latency.length = 0;
+  const loop = profileAck ? monitorEventLoopDelay({resolution: 10}) : null;
+  loop?.enable();
+  echoes?.fill(0);
   const schedule = [], delivery = [], windows = [];
-  let sampling, sampleError, joining, lastAck = 0;
+  let sampling, sampleError, joining, observerPage, lastAck = 0;
   const sample = async target => {
     const snapshot = await live.page.evaluate(() => {
       const s = window.stats;
@@ -756,25 +803,34 @@ async function run(browser, url, count) {
         painting: document.body.hasAttribute("data-painting") };
     });
     const { gaps, ...metrics } = snapshot;
+    if (observerPage) {
+      metrics.observer = await observerPage.evaluate(() => ({
+        gl: window.glProfile?.(), historyWrites: window.stats.historyWrites,
+        historyOffloadedBytes: window.benchmarkHistoryOffloaded?.(),
+        historyAllocatedBytes: window.benchmarkHistoryAllocated?.(),
+      }));
+    }
     metrics.v8 = await heapUsage(memorySession);
     metrics.chrome = await chromeMemory.sample();
     const acknowledged = latency.slice(lastAck);
     lastAck = latency.length;
     const record = { writers: count, pattern, interval, elapsedMs: Math.round(performance.now() - start),
+      senderLoopMaxMs: loop ? loop.max / 1e6 : undefined,
       serverMemory: memory.read(),
       ackMs: acknowledged.length ? summary(acknowledged) : null,
       slowAcks: acknowledged.filter(ms => ms >= 100).length,
       target: target + metrics.sent, ...metrics, frames: gaps.length, frameCounts: frameCounts(gaps),
       frameGapMs: gaps.length ? summary(gaps) : null };
+    loop?.reset();
     windows.push(record);
     appendFileSync(resolve(out, "windows.jsonl"), JSON.stringify(record) + "\n");
   };
-  await live.page.evaluate(active => {
+  await live.page.evaluate(({active, raw, rawInterval}) => {
     window.stats.longTasks = [];
     window.stats.recording = true;
     if (!active) return;
-    // Exercise the real pointer and optimistic local edit paths. Drive
-    // them on the browser's frame clock, independently of Node writers.
+    // Exercise the real pointer and optimistic local edit paths,
+    // independently of Node writers.
     const canvas = document.querySelector("canvas");
     const costs = [];
     let request, step = 0;
@@ -783,35 +839,50 @@ async function run(browser, url, count) {
       const up = type === "pointerup";
       canvas.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, pointerId: 77, pointerType: "pen",
-        isPrimary: true, button: type === "pointermove" ? -1 : 0,
+        isPrimary: true, button: type === "pointermove" || type === "pointerrawupdate" ? -1 : 0,
         buttons: up ? 0 : 1, pressure: up ? 0 : .7,
         clientX: 370 + (step % 30) * 5, clientY: 360 + 61 * Math.sin(step / 17),
       }));
       costs.push(performance.now() - start);
     }
     function draw() {
-      dispatch(step % 30 ? "pointermove" : "pointerdown");
+      dispatch(step % 30 === 0 ? "pointerdown" : raw ? "pointerrawupdate" : "pointermove");
       if (step % 30 === 29) dispatch("pointerup");
       step++;
-      request = requestAnimationFrame(draw);
+      if (!raw) request = requestAnimationFrame(draw);
     }
-    request = requestAnimationFrame(draw);
+    request = raw ? setInterval(draw, rawInterval) : requestAnimationFrame(draw);
     window.finishPen = () => {
-      cancelAnimationFrame(request);
+      if (raw) clearInterval(request);
+      else cancelAnimationFrame(request);
       if (step % 30) dispatch("pointerup");
       // Keep the full timing array in Chrome until all ACKs arrive.
       // Serializing a long pen trace here can stall the sender clock.
       window.penCosts = costs;
       return { samples: step, batches: window.stats.sent };
     };
-  }, activePen);
+  }, {active: activePen, raw: rawPen, rawInterval});
+  const captures = [];
+  const captureTicks = new Set(process.env.RUSTCANV_PRESENT === "1" && ticks*interval >= 60000
+    ? [.25,.85].map(f=>Math.floor(ticks*f)).filter(t=>Math.abs(t-joinTick)*interval>8000) : []);
+  async function capture(seconds) {
+    const finish = await startPresentation(live.page);
+    await live.page.evaluate(startJoinProbe);
+    await sleep(1200);
+    const probe = await live.page.evaluate(() => window.stats.probe.finish());
+    return {seconds, probe, decode:await finish()};
+  }
   const start = performance.now();
   for (let tick = 0; tick < ticks; tick++) {
     const due = start + tick * interval;
     await sleep(Math.max(0, due - performance.now()));
     schedule.push(performance.now() - due);
+    if (captureTicks.has(tick)) {
+      captures.push(capture(tick*interval/1000).catch(error => { sampleError = error; }));
+    }
     if (joinSeconds && tick === joinTick) {
       joining = joinWhileDrawing(joinBrowser ?? browser, url, name, live, latency, start, prepared)
+        .then(observer => { observerPage = observer.page; return observer; })
         .catch(error => { sampleError = error; });
     }
     for (let i = 0; i < count; i++) {
@@ -842,6 +913,7 @@ async function run(browser, url, count) {
   await sampling;
   if (sampleError) throw sampleError;
   assert.equal(sent.size, 0);
+  loop?.disable();
   assert.equal(latency.length, nodeBatches - 1 - count);
   assert.equal(new Set(peers.map(p => p.hash.copy().digest("hex"))).size, 1, "different histories");
   const liveStats = await live.page.evaluate(async expected => {
@@ -864,13 +936,58 @@ async function run(browser, url, count) {
   const v8 = await heapUsage(memorySession);
   const chromeEnd = await chromeMemory.sample();
   await memorySession.detach();
+  // Keep trace serialization outside the settling and memory measurements.
+  // Exclude the extra edits used for cache and Undo verification below.
+  if (profileAck) {
+    await waitFor(() => commits.at(-1)?.split(" ")[2] >= expected, "server ACK profile");
+    if (pen) {
+      const replies = await live.page.evaluate(() => window.penEchoes);
+      assert.equal(replies.length, pen.batches, "missing browser pen ACK");
+      pen.ackMs = summary(replies.map(([, ms]) => ms));
+      writeFileSync(resolve(out, "pen-echoes.json"), JSON.stringify(replies));
+    }
+    writeFileSync(resolve(out, "commits.txt"), commits.join("\n"));
+    writeFileSync(resolve(out, "echoes.json"), JSON.stringify(Array.from(echoes.subarray(0, expected))));
+  }
+  const measuredAcks = {ackMs: summary(latency),
+    slowAcks: latency.filter(ms => ms >= 100).length, totalAcks: latency.length};
   const observer = await joining;
+  const snapshots = await Promise.all(captures);
   if (sampleError) throw sampleError;
+  if (observer?.decode) observer.report.incumbent.presentation = observer.decode();
   if (observer) {
+    // Inspect only after the last memory sample. Materializing a cached
+    // response during the run can perturb the browser process being measured.
+    observer.report.cache = await observer.page.evaluate(async () => {
+      const cache = await caches.open("rustcanv-checkpoint-v18");
+      const entry = await cache.match("/.rustcanv/last-checkpoint");
+      if (!entry) return null;
+      return {codec: entry.headers.get("x-rustcanv-codec") ?? "raw", bytes: (await entry.blob()).size};
+    });
     assert(observer.report.readyMs < elapsed && observer.report.offset < expected,
       "Observer did not finish joining during drawing. Choose an earlier join time");
     await observer.page.waitForFunction(n => window.stats.offset === n
       && !document.body.matches("[data-painting],[data-draining]"), expected, { timeout: 45000 });
+    if (testCacheExpiry) {
+      assert(observer.report.cache && joinProcess !== "separate");
+      const parentBytes = async () => (await chromeMemory.sample())?.processes
+        .find(p => p.type === "browser")?.privateBytes;
+      // Shorten only this isolated observer's TTL after the measured run.
+      // Leave the clock, database, live document and other tabs untouched.
+      const before = await parentBytes();
+      await observer.page.evaluate(async () => {
+        const cache = await caches.open("rustcanv-checkpoint-v18");
+        const key = "/.rustcanv/last-checkpoint";
+        const response = await cache.match(key);
+        window.rustcanvExpireCheckpoint(cache, key, Number(response.headers.get("x-rustcanv-time")), 1);
+      });
+      await observer.page.waitForFunction(async () => {
+        const cache = await caches.open("rustcanv-checkpoint-v18");
+        return !(await cache.match("/.rustcanv/last-checkpoint"));
+      }, null, {timeout: 5000});
+      await sleep(1000);
+      observer.report.cache.expiry = {before, after: await parentBytes()};
+    }
     observer.report.finalOffset = expected;
     observer.report.png = createHash("sha256").update(await exportPng(observer)).digest("hex");
     assert.deepEqual(observer.errors, []);
@@ -946,8 +1063,8 @@ async function run(browser, url, count) {
   let warm, restoredEditMs;
   if (late.checkpoint) {
     await late.page.waitForFunction(async () => {
-      const cache = await caches.open("drawpile-checkpoint-v18");
-      return !!(await cache.match("/.drawpile/last-checkpoint"));
+      const cache = await caches.open("rustcanv-checkpoint-v18");
+      return !!(await cache.match("/.rustcanv/last-checkpoint"));
     });
     // A cached prefix must still accept new commands sent after the initial join.
     editor.send(edit([{ Raster: [0, { Shape: { shape: "Line", start: [0, 0], end: [512, 512],
@@ -978,7 +1095,7 @@ async function run(browser, url, count) {
     }
   }
   let spilledProject;
-  if (process.env.DRAWPILE_TEST_SPILL === "1") {
+  if (process.env.RUSTCANV_TEST_SPILL === "1") {
     assert(liveStats.historyOffloadedBytes > 0, "no history evicted during drawing");
     const before = await live.page.evaluate(() => window.benchmarkHistoryRestored());
     const current = await exportPng(live);
@@ -989,18 +1106,18 @@ async function run(browser, url, count) {
     assert(before > 0, "Undo should reload evicted layer pages");
   }
   await live.page.close();
-  await profile?.close();
+  if (!diskProfile) await profile?.close();
   await late.page.close();
   for (const peer of peers) peer.ws.close();
   const result = {
     room: name, writers: count, editors: 1, observers: (activePen ? 0 : 1) + Number(!!observer),
     midJoin: observer?.report, batches: expected,
+    presentation: snapshots.map(({seconds,probe,decode}) => ({seconds, probe, ...decode()})),
     browserPen: pen && { ...pen, dispatchMs: summary(liveStats.penCosts) },
     samples: (count * ticks - (stressUndo ? 4 * cycles : 0)) * 6,
     elapsedMs: elapsed, settledMs, pattern, windows, senderDelayMs: summary(schedule),
     replay: { png, maxDiff, meanDiff },
-    maxBufferedBytes: Math.max(...delivery), ackMs: summary(latency),
-    slowAcks: latency.filter(ms => ms >= 100).length, totalAcks: latency.length,
+    maxBufferedBytes: Math.max(...delivery), ...measuredAcks,
     server: { cores: (after.cpu - before.cpu) * 1000 / (after.at - before.at), rssBytes: after.rss,
       peakBytes: after.peak, joinedRssBytes: joined.rss, joinedPeakBytes: joined.peak,
       deliveredBytes: peers.reduce((total,p) => total + p.bytes,0) },
@@ -1024,13 +1141,23 @@ async function run(browser, url, count) {
   return result;
 }
 
-let browser, joinBrowser, memory, chromeMemory;
+let browser, joinBrowser, memory, chromeMemory, persistent;
 try {
   const [data] = await once(server.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const url = data.toString().trim();
+  if (profileAck) {
+    createInterface({input: server.stdout}).on("line", line => {
+      if (line.startsWith("ack ")) commits.push(line);
+    });
+  }
   if (!projectSource && !fixture) memory = monitorMemory(server.pid);
   const launch = { channel: "chrome" };
-  browser = await chromium.launch(launch);
+  // An empty path asks Playwright for a fresh temporary on-disk profile.
+  // Do not use the user's profile. Incognito can keep IndexedDB in RAM.
+  if (diskProfile) {
+    persistent = await chromium.launchPersistentContext("", {...launch, viewport: {width: 1280, height: 800}});
+    browser = persistent.browser();
+  } else browser = await chromium.launch(launch);
   if (!projectSource && !fixture) chromeMemory = await browserMemory(browser);
   // Launch the second process before the sender clock starts. Page startup
   // and loading the Rust UI are still part of the timed join.
@@ -1038,7 +1165,7 @@ try {
   const report = { browser: browser.version(), cpu: cpus()[0].model, cores: availableParallelism(),
     interval, ticks, stressUndo, activePen, joinSeconds, joinProcess, graphics, joinGraphics, runs: [] };
   console.log(out);
-  if (process.env.DRAWPILE_TEST_STORAGE === "1") {
+  if (process.env.RUSTCANV_TEST_STORAGE === "1") {
     assert(!fixture && !projectSource && !joinSeconds);
     await storageRecovery(browser, url);
   } else if (projectSource) {
@@ -1064,6 +1191,7 @@ try {
   memory?.close();
   await chromeMemory?.close();
   await joinBrowser?.close();
-  await browser?.close();
+  if (persistent) await persistent.close();
+  else await browser?.close();
   server.kill();
 }

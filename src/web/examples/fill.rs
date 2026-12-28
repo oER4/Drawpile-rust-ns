@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compare the same public Raster::Fill command across Rust revisions.
-use drawpile_web::{
+use rustcanv_web::{
     drawing::{Drawing, SIDE, TILE_BYTES},
     raster::{Raster, Rect},
 };

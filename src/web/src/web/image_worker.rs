@@ -15,7 +15,7 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(catch, js_namespace = window, js_name = drawpileEncode)]
+    #[wasm_bindgen(catch, js_namespace = window, js_name = rustcanvEncode)]
     async fn encode(
         module: JsValue,
         pixels: Uint8Array,

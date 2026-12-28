@@ -7,6 +7,12 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use wasm_bindgen::prelude::*;
 use web_sys::{CloseEvent, MessageEvent, UrlSearchParams, WebSocket};
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvRetryDelay)]
+    fn retry_delay(ms: u32) -> js_sys::Promise;
+}
+
 // Chrome can deliver the entire checkpoint and its trailing log before
 // the next animation frame. Yield after a few milliseconds of decoding.
 // Keep the queue per socket so an old connection cannot mutate a new one.
@@ -142,6 +148,15 @@ struct Socket {
     _close: Closure<dyn FnMut(CloseEvent)>,
 }
 
+impl Connection {
+    fn checkpoint_key(&self) -> String {
+        match self.key.strip_prefix("traq:") {
+            Some(name) => format!("{}#traq:{name}", self.url),
+            None => self.url.clone(),
+        }
+    }
+}
+
 impl Drop for Socket {
     fn drop(&mut self) {
         self.ws.set_onmessage(None);
@@ -154,12 +169,19 @@ impl Drop for Socket {
 fn room_key(room: &str) -> String {
     let window = web_sys::window().unwrap();
     let storage = window.session_storage().ok().flatten();
-    let entry = format!("drawpile-member:{room}");
-    if let Some(key) = storage
-        .as_ref()
-        .and_then(|store| store.get_item(&entry).ok().flatten())
-    {
-        return key;
+    let entry = format!("rustcanv-member:{room}");
+    if let Some(store) = &storage {
+        if let Ok(Some(key)) = store.get_item(&entry) {
+            return key;
+        }
+        // A reload in the same tab must retain ownership of anonymous layers.
+        let previous = format!("drawpile-member:{room}");
+        if let Ok(Some(key)) = store.get_item(&previous) {
+            if store.set_item(&entry, &key).is_ok() {
+                let _ = store.remove_item(&previous);
+            }
+            return key;
+        }
     }
     let mut bytes = [0; 32];
     window
@@ -180,6 +202,13 @@ fn room_key(room: &str) -> String {
 impl Board {
     pub fn join_room(&mut self, cx: &mut Context<Self>) {
         let window = web_sys::window().unwrap();
+        self.member = window
+            .document()
+            .unwrap()
+            .body()
+            .unwrap()
+            .get_attribute("data-traq")
+            .filter(|name| !name.is_empty());
         let location = window.location();
         let params = UrlSearchParams::new_with_str(&location.search().unwrap()).unwrap();
         let Some(room) = params.get("room") else {
@@ -199,7 +228,10 @@ impl Board {
             flushing: false,
             checkpoint: params.get("checkpoint").as_deref() != Some("false"),
             packed: params.get("packed").as_deref() != Some("false"),
-            key: room_key(&room),
+            key: self
+                .member
+                .as_ref()
+                .map_or_else(|| room_key(&room), |name| format!("traq:{name}")),
             base_owner: 0,
             initial_sync_complete: false,
         });
@@ -238,7 +270,7 @@ impl Board {
             self.connect(cx);
             return;
         }
-        let key = self.connection.as_ref().unwrap().url.clone();
+        let key = self.connection.as_ref().unwrap().checkpoint_key();
         cx.spawn(async move |board, app| {
             let _ = wasm_bindgen_futures::JsFuture::from(super::paint_phase("window-ready")).await;
             let cached = super::cache::load(&key).await;
@@ -338,7 +370,7 @@ impl Board {
                         connection.checkpoint = false;
                         let _ = connection.socket.as_ref().unwrap().ws.close();
                     } else if connection.checkpoint {
-                        let key = connection.url.clone();
+                        let key = connection.checkpoint_key();
                         let data = std::mem::take(&mut parts);
                         wasm_bindgen_futures::spawn_local(async move {
                             let _ = super::cache::save(key, data).await;
@@ -387,10 +419,14 @@ impl Board {
                 let connection = board.connection.as_mut().unwrap();
                 connection.status = "Offline";
                 board.session.reconnect();
-                if event.code() == 1008 {
-                    connection.status = "Room unavailable";
-                } else {
-                    board.retry(cx);
+                match event.code() {
+                    1008 => connection.status = "Room unavailable",
+                    4001 => connection.status = "Account changed · reload",
+                    4009 => {
+                        board.retry(cx);
+                        board.connection.as_mut().unwrap().status = "Open in another tab";
+                    }
+                    _ => board.retry(cx),
                 }
                 cx.notify();
             });
@@ -411,9 +447,11 @@ impl Board {
         connection.retry += 1;
         connection.status = "Reconnecting";
         cx.notify();
-        let timer = cx.background_executor().timer(Duration::from_millis(delay));
+        // Listen immediately so an online event before the next GPUI task
+        // can interrupt even the longest backoff. Only sync resets retry.
+        let wake = wasm_bindgen_futures::JsFuture::from(retry_delay(delay));
         cx.spawn(async move |board, app| {
-            timer.await;
+            let _ = wake.await;
             let _ = board.update(app, |board, cx| board.connect(cx));
         })
         .detach();

@@ -12,9 +12,9 @@ import { monitorMemory } from "./server-memory.mjs";
 const cwd = fileURLToPath(new URL("../../src/web/", import.meta.url));
 mkdirSync("results", { recursive: true });
 const database = resolve(mkdtempSync("results/assets-"), "test.redb");
-const executable = process.env.DRAWPILE_SERVER || "target/release/server";
+const executable = process.env.RUSTCANV_SERVER || "target/release/server";
 const server = spawn(executable, [], {
-  cwd, env: { ...process.env, DRAWPILE_ADDR: "127.0.0.1:0", DRAWPILE_DB: database },
+  cwd, env: { ...process.env, RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: database },
   stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
 });
 let memory;
@@ -24,7 +24,7 @@ try {
   memory = monitorMemory(server.pid);
   await delay(1500);
   console.log({ executable, idle: memory.read() });
-  const name = "drawpile_bg.wasm";
+  const name = "rustcanv_bg.wasm";
   const file = resolve(cwd, "dist", name);
   const wasm = readFileSync(file);
   const asset = url + "/" + name;

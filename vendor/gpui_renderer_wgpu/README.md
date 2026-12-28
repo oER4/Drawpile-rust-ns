@@ -6,11 +6,11 @@ This directory contains the library sources and Apache 2.0 license from
 The published crate has SHA-256
 `4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60`.
 
-Drawpile Web modifies the manifest, `src/wgpu_context.rs`,
+rustcanv modifies the manifest, `src/wgpu_context.rs`,
 `src/wgpu_renderer.rs`, `src/wgpu_atlas.rs` and `src/shaders.wgsl`, and
 adds `src/wgpu_atlas/canvas.rs`. The first browser window prepares its pipelines
 asynchronously on its own device. The host supplies the
-`window.drawpilePipeline(name)` scheduling hook in `src/web/index.html`.
+`window.rustcanvPipeline(name)` scheduling hook in `src/web/index.html`.
 The synchronous path remains available for surface recovery and configuration
 changes. The Web build skips the unused video surface pipeline.
 
@@ -28,7 +28,7 @@ bounding rectangle of changed pixels. A missing slot or a second update
 before submission gets the full current image. Resizing or clearing a block
 removes the old key. Use ordinary GPUI images for unrelated assets.
 
-Use `DRAWPILE_PROFILE_GL=1` with the WebGL2 load test and compare reports
+Use `RUSTCANV_PROFILE_GL=1` with the WebGL2 load test and compare reports
 with `node gl-report.mjs results/load-OLD results/load-NEW` from
 `test/web-benchmark`. The profiler is injected by Playwright only.
 

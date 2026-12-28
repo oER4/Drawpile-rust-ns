@@ -1,4 +1,4 @@
-// Modified for Drawpile Web: yield between pipeline creations on first launch.
+// Modified for rustcanv: yield between pipeline creations on first launch.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -20,6 +20,23 @@ use std::sync::Arc;
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
+
+// The benchmark installs the callback before WASM startup. Normal rooms
+// resolve its absence once and never cross into JS for timing.
+#[cfg(target_family = "wasm")]
+fn command_phase(phase: u32) {
+    use wasm_bindgen::{JsCast, JsValue};
+    thread_local! {
+        static PROBE: Option<js_sys::Function> =
+            js_sys::Reflect::get(&js_sys::global(), &"rustcanvCommandPhase".into())
+                .ok().and_then(|value| value.dyn_into().ok());
+    }
+    PROBE.with(|hook| {
+        if let Some(hook) = hook {
+            let _ = hook.call1(&JsValue::UNDEFINED, &phase.into());
+        }
+    });
+}
 
 /// Shader variant for backends with storage buffer support.
 const STORAGE_BUFFER_SHADERS: &str = concat!(
@@ -72,7 +89,7 @@ struct GlobalParams {
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-// Drawpile's flat UI and non-overlapping canvas blocks use GPUI's normal
+// rustcanv's flat UI and non-overlapping canvas blocks use GPUI's normal
 // back-to-front batch order. Skip a full-viewport depth target on the web.
 const USE_DEPTH: bool = !cfg!(target_family = "wasm");
 
@@ -157,7 +174,7 @@ pub(crate) async fn prepare_web_pipelines(
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen]
     extern "C" {
-        #[wasm_bindgen(js_namespace = window, js_name = drawpilePipeline)]
+        #[wasm_bindgen(js_namespace = window, js_name = rustcanvPipeline)]
         fn yield_task(name: &str) -> js_sys::Promise;
     }
 
@@ -245,6 +262,8 @@ enum InstanceData {
     Texture {
         texture: wgpu::Texture,
         view: wgpu::TextureView,
+        instances: std::cell::OnceCell<wgpu::BindGroup>,
+        paths: std::cell::OnceCell<wgpu::BindGroup>,
         width: u32,
         height: u32,
         #[cfg(target_family = "wasm")]
@@ -261,6 +280,8 @@ struct WgpuResources {
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     globals_buffer: wgpu::Buffer,
+    last_gamma: Option<GammaParams>,
+    last_globals: Option<GlobalParams>,
     globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
 }
@@ -778,6 +799,8 @@ impl WgpuRendererCore {
             InstanceData::Texture {
                 texture,
                 view,
+                instances: std::cell::OnceCell::new(),
+                paths: std::cell::OnceCell::new(),
                 width,
                 height,
                 #[cfg(target_family = "wasm")]
@@ -1411,6 +1434,8 @@ impl WgpuRendererCore {
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
                 globals_buffer,
+                last_gamma: None,
+                last_globals: None,
                 globals_bind_group,
                 instance_data,
             },
@@ -1486,11 +1511,19 @@ impl WgpuRendererCore {
             is_bgr: self.is_bgr as u32,
             _pad: 0,
         };
-        self.resources.queue.write_buffer(
-            &self.resources.globals_buffer,
-            self.gamma_offset,
-            bytemuck::bytes_of(&gamma_params),
-        );
+        // A pen frame normally changes atlas pixels only. Keep the shadow
+        // with its buffer so device recovery always submits the first write.
+        let resources = &mut self.resources;
+        if resources.last_gamma.as_ref().map(bytemuck::bytes_of)
+            != Some(bytemuck::bytes_of(&gamma_params))
+        {
+            resources.queue.write_buffer(
+                &resources.globals_buffer,
+                self.gamma_offset,
+                bytemuck::bytes_of(&gamma_params),
+            );
+            resources.last_gamma = Some(gamma_params);
+        }
 
         self.record_frame(scene, target_view, size, clear_color, queries)
             .inspect_err(|_| {
@@ -1507,6 +1540,8 @@ impl WgpuRendererCore {
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
+        #[cfg(target_family = "wasm")]
+        command_phase(0);
         let mut instance_offset = 0;
         let instance_bindings = self
             .write_instances(scene, &mut instance_offset)
@@ -1536,12 +1571,22 @@ impl WgpuRendererCore {
             premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
             pad: 0,
         };
-        self.resources().queue.write_buffer(
-            &self.resources().globals_buffer,
-            0,
-            bytemuck::bytes_of(&globals),
-        );
-        self.prepare_texture_bind_groups(scene);
+        let resources = &mut self.resources;
+        if resources.last_globals.as_ref().map(bytemuck::bytes_of)
+            != Some(bytemuck::bytes_of(&globals))
+        {
+            resources.queue.write_buffer(
+                &resources.globals_buffer,
+                0,
+                bytemuck::bytes_of(&globals),
+            );
+            resources.last_globals = Some(globals);
+        }
+        // Reuse the ordered ranges for atlas discovery and drawing.
+        let batches: SmallVec<[_; 16]> = scene.batches().collect();
+        self.prepare_texture_bind_groups(&batches);
+        #[cfg(target_family = "wasm")]
+        command_phase(1);
         if USE_DEPTH {
             self.ensure_depth_texture(size);
         }
@@ -1602,7 +1647,7 @@ impl WgpuRendererCore {
             let viewport_height = size.height.0 as f32;
             let mut quad_cursor: u32 = 0;
             let mut path_tile_cursor = 0;
-            for batch in scene.batches() {
+            for batch in batches {
                 // Quad shaders assign each quad its own depth.
                 // In every other batch type, the depth is fixed to the position of the quad cursor.
                 if USE_DEPTH {
@@ -1702,9 +1747,12 @@ impl WgpuRendererCore {
             }
         }
 
-        self.resources()
-            .queue
-            .submit(std::iter::once(encoder.finish()));
+        let commands = encoder.finish();
+        #[cfg(target_family = "wasm")]
+        command_phase(2);
+        self.resources().queue.submit(std::iter::once(commands));
+        #[cfg(target_family = "wasm")]
+        command_phase(3);
         Ok(())
     }
 
@@ -1808,13 +1856,13 @@ impl WgpuRendererCore {
             })
     }
 
-    fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
+    fn prepare_texture_bind_groups(&mut self, batches: &[PrimitiveBatch]) {
         let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
-        for batch in scene.batches() {
+        for batch in batches {
             let texture_id = match batch {
                 PrimitiveBatch::MonochromeSprites { texture_id, .. }
                 | PrimitiveBatch::SubpixelSprites { texture_id, .. }
-                | PrimitiveBatch::PolychromeSprites { texture_id, .. } => texture_id,
+                | PrimitiveBatch::PolychromeSprites { texture_id, .. } => *texture_id,
                 _ => continue,
             };
             if !texture_ids.contains(&texture_id) {
@@ -2008,16 +2056,25 @@ impl WgpuRendererCore {
     ) -> Result<InstanceBinding> {
         let allocation = self.write_instance_data(instance_offset, instances)?;
         let resources = self.resources();
-        let bind_group = resources
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &resources.bind_group_layouts.instances,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.instance_binding_resource(&allocation),
-                }],
-            });
+        let create = || {
+            resources
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &resources.bind_group_layouts.instances,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.instance_binding_resource(&allocation),
+                    }],
+                })
+        };
+        // Texture indices are absolute. All ordinary primitive types bind
+        // the same view, independent of their count or byte offset. A grow
+        // creates a new texture and new cells; older draws retain their view.
+        let bind_group = match &resources.instance_data {
+            InstanceData::Texture { instances, .. } => instances.get_or_init(create).clone(),
+            InstanceData::Storage(_) => create(),
+        };
         Ok(InstanceBinding {
             bind_group,
             first_instance: allocation.first_instance,
@@ -2048,17 +2105,21 @@ impl WgpuRendererCore {
         let tiles = self.write_instance_data(instance_offset, &tile_data)?;
 
         let resources = self.resources();
-        let bind_group = if self.uses_texture_instance_data {
-            resources
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("path_tiles_bind_group"),
-                    layout: &resources.bind_group_layouts.path_tiles,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.instance_binding_resource(&tiles),
-                    }],
+        let bind_group = if let InstanceData::Texture { paths, .. } = &resources.instance_data {
+            paths
+                .get_or_init(|| {
+                    resources
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("path_tiles_bind_group"),
+                            layout: &resources.bind_group_layouts.path_tiles,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.instance_binding_resource(&tiles),
+                            }],
+                        })
                 })
+                .clone()
         } else {
             resources
                 .device

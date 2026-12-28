@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Replay a long layer history when no recent brush boundary is available.
 //! Compare the same example on the parent and current revisions.
-use drawpile_web::{
+use rustcanv_web::{
     document::Document,
     drawing::{Brush, Sample},
 };

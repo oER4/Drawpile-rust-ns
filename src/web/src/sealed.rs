@@ -92,11 +92,11 @@ mod browser {
 
     #[wasm_bindgen]
     extern "C" {
-        #[wasm_bindgen(js_namespace = window, js_name = drawpileStorePages)]
+        #[wasm_bindgen(js_namespace = window, js_name = rustcanvStorePages)]
         fn store_pages(ids: &js_sys::Array, data: &js_sys::Array) -> js_sys::Promise;
-        #[wasm_bindgen(js_namespace = window, js_name = drawpileLoadPages)]
+        #[wasm_bindgen(js_namespace = window, js_name = rustcanvLoadPages)]
         fn load_pages(ids: &js_sys::Array) -> js_sys::Promise;
-        #[wasm_bindgen(js_namespace = window, js_name = drawpileDropPage)]
+        #[wasm_bindgen(js_namespace = window, js_name = rustcanvDropPage)]
         fn discard(id: u32);
     }
 

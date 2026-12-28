@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Drawpile Web. A canvas block owns one atlas key for its lifetime. The
+// rustcanv. A canvas block owns one atlas key for its lifetime. The
 // current RenderImage always has all pixels for eviction and device recovery.
 use super::*;
 use gpui::{ImageId, Pixels, RenderImage, Window};
