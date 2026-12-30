@@ -6,6 +6,21 @@ permissions:
   contents: read
 
 jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t rustcanv:test .
+      - name: Verify runtime image and default Hard authentication
+        run: |
+          docker run -d --name rustcanv -p 127.0.0.1:18080:8080 rustcanv:test
+          trap 'docker logs rustcanv; docker rm -f rustcanv' EXIT
+          base=http://127.0.0.1:18080
+          test "$(curl --retry-connrefused --retry 5 -sS -o /dev/null -w '%{http_code}' "$base/")" = 401
+          curl -fsS -H 'X-Forwarded-User: Test' "$base/" | grep 'data-traq="Test"'
+          curl -fsS -H 'X-Forwarded-User: Test' "$base/brush.js" -o /dev/null
+          curl -fsS -H 'X-Forwarded-User: Test' "$base/rustcanv_bg.wasm" -o /dev/null
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -35,6 +50,10 @@ jobs:
         env:
           RUSTCANV_SERVER: target/debug/server
       - run: npm run rooms
+        working-directory: test/web-benchmark
+        env:
+          RUSTCANV_SERVER: target/debug/server
+      - run: node rooms.mjs --pen
         working-directory: test/web-benchmark
         env:
           RUSTCANV_SERVER: target/debug/server

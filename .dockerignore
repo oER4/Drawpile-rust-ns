@@ -1,0 +1,11 @@
+.git
+.github
+target
+**/target
+**/data
+**/dist
+**/node_modules
+**/*.redb
+**/.env*
+test
+docs
