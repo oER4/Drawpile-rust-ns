@@ -87,14 +87,13 @@ async function pageFor(name, url) {
       }
     };
   });
-  const iconAttempts = new Set();
+  let bobMisses = 2;
   await page.route("https://q.trap.jp/**", route => {
     assert.match(route.request().url(), /^https:\/\/q\.trap\.jp\/api\/v3\/public\/icon\/(Alice_1|Bob)$/);
     assert.equal(route.request().headers().referer, undefined);
-    // Bob's browser simulates a failed first request. Alice must load Bob's
-    // previously uncached icon when his row becomes visible.
-    if (name === "Bob" && !iconAttempts.has(route.request().url())) {
-      iconAttempts.add(route.request().url());
+    // The profile and first roster attempt both fail for Bob. Alice's icon
+    // can already be in the browser image cache from rendering her layer.
+    if (name === "Bob" && route.request().url().endsWith("/Bob") && bobMisses-- > 0) {
       return route.fulfill({status:404, headers: {"Access-Control-Allow-Origin":"*"},
         contentType:"text/plain", body:"Not Found"});
     }
@@ -109,6 +108,24 @@ async function pageFor(name, url) {
   if (name === "Bob") assert.equal(await page.locator("#avatar").textContent(), "B");
   else await page.waitForSelector("#avatar img");
   return page;
+}
+
+// Check rendered GPUI pixels with the roster closed. The HTML account icon is
+// above the clip, and no other drawing or UI element uses these fixture colors.
+async function layerIcon(page, user, file) {
+  const color = user === "Bob" ? [54,175,158] : [82,100,191];
+  const until = Date.now()+8000;
+  for (;;) {
+    const bytes=await page.screenshot({clip:{x:1050,y:180,width:70,height:230}});
+    const png=PNG.sync.read(bytes);
+    let pixels=0;
+    for(let i=0;i<png.data.length;i+=4) {
+      if(color.every((c,j)=>Math.abs(png.data[i+j]-c)<=2)) pixels++;
+    }
+    if(pixels>100) break;
+    assert(Date.now()<until, user+" layer icon missing");
+  }
+  if(file) await page.screenshot({path:"results/"+file+".png"});
 }
 
 // Exercise the protocol separately from the real WASM client, including
@@ -207,6 +224,8 @@ try {
   const secondPage = await pageFor("Bob",url);
   await secondPage.locator("#lobby li").filter({hasText:/^test1人/}).getByText("参加").click();
   await secondPage.waitForSelector("body[data-ready]:not([data-catching-up])");
+  await layerIcon(alice,"Bob");
+  await layerIcon(secondPage,"Alice_1");
   await alice.locator("#people").click();
   const online = alice.locator("#people-list button");
   const peer = online.filter({hasText:"@Bob"});
@@ -218,15 +237,15 @@ try {
   await peerIcon.waitFor({timeout:5000});
   assert.equal(await peerIcon.evaluate(img => img.naturalWidth),32);
   assert.equal(await peerIcon.getAttribute("src"),"https://q.trap.jp/api/v3/public/icon/Bob");
-  const failedIcon = secondPage.waitForResponse(response => response.url().endsWith("/icon/Alice_1"));
+  const failedIcon = secondPage.waitForResponse(response => response.url().endsWith("/icon/Bob"));
   await secondPage.locator("#people").click();
   assert.equal((await failedIcon).status(),404);
-  const aliceRow = secondPage.locator("#people-list button").filter({hasText:"@Alice_1"});
-  await aliceRow.locator("span[data-retry]").waitFor();
-  assert.equal(await aliceRow.locator("span").textContent(),"A");
+  const retryRow = secondPage.locator("#people-list button").filter({hasText:"@Bob"});
+  await retryRow.locator("span[data-retry]").waitFor();
+  assert.equal(await retryRow.locator("span").textContent(),"B");
   await secondPage.locator("#people").click();
   await secondPage.locator("#people").click();
-  await aliceRow.locator("img").waitFor();
+  await retryRow.locator("img").waitFor();
   await secondPage.locator("#people").click();
   await secondPage.mouse.click(420,340);
   await peer.getByText("描画中").waitFor();
@@ -246,6 +265,7 @@ try {
   }
   await secondPage.close();
   await alice.waitForFunction(()=>document.querySelector("#people").textContent==="1人");
+  await layerIcon(alice,"Bob");
   // Change the proxy identity between the page load and a real WASM retry.
   member = "Bob";
   await alice.evaluate(() => window.firstSocket.close());
@@ -271,6 +291,14 @@ try {
   await start("hard");
   assert.deepEqual((await catalog()).rooms.map(r=>r.name),["test","test2"]);
   assert.equal(await change("Alice_1","test",generation),403);
+  const alone = await pageFor("Alice_1",url);
+  await alone.locator("#startup button").first().click();
+  await alone.waitForSelector("body[data-ready]:not([data-catching-up])");
+  await alone.waitForFunction(()=>document.querySelector("#people").textContent==="1人");
+  await layerIcon(alone,"Bob","offline-owner");
+  await alone.locator("#people").click();
+  assert.equal(await alone.locator("#people-list button").count(),1);
+  await alone.close();
   const returning = await pageFor("Bob",url);
   const reopened = await probe(returning,"traq:Bob");
   assert.equal(reopened.identity[3],other.identity[3]);

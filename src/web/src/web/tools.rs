@@ -744,7 +744,19 @@ impl Board {
         let own = self.owns_layer(layer);
         let selected = own && self.active == id;
         let focused = self.layer_focus == Some(id);
-        let icon = self.member_icon.clone();
+        let owner = if own {
+            self.member.as_deref().filter(|_| self.personal_layers())
+        } else {
+            self.connection.as_ref().and_then(|conn| {
+                let client = if id == 0 {
+                    conn.base_owner
+                } else {
+                    layer.owner
+                };
+                self.owner_names.get(&client).map(String::as_str)
+            })
+        };
+        let icon = owner.and_then(|user| self.owner_icon(user, cx));
         let mode = layer.blend.label();
         let compact = window.viewport_size().width < px(680.);
         let image = self
@@ -772,7 +784,7 @@ impl Board {
             .bg(rgb(if selected { 0x2c4771 } else { 0x2c3039 }))
             .hover(|style| style.bg(rgb(if selected { 0x34517f } else { 0x383d47 })))
             .when(focused, |row| row.bg(rgb(0x21564f)))
-            .when(own && self.personal_layers(), |row| {
+            .when(owner.is_some(), |row| {
                 row.child(
                     gpui::canvas(
                         |_, _, _| (),
@@ -793,7 +805,7 @@ impl Board {
                     .flex_none(),
                 )
             })
-            .when(!own || !self.personal_layers(), |row| {
+            .when(owner.is_none(), |row| {
                 row.child(
                     div()
                         .id("visibility")
@@ -849,7 +861,10 @@ impl Board {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().child(layer.name.clone()))
+                    .child(div().truncate().child(match owner {
+                        Some(user) if !own => format!("@{user} · {}", layer.name),
+                        _ => layer.name.clone(),
+                    }))
                     .child(
                         div()
                             .text_xs()

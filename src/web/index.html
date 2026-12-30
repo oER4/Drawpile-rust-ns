@@ -298,7 +298,7 @@
         if (member && url.searchParams.has("room")) {
           const {installRoster, avatarPixels} = await import("./online.js");
           window.rustcanvInstallRoster = focus => installRoster(member,focus);
-          window.rustcanvAvatar = () => avatarPixels(member);
+          window.rustcanvAvatar = user => avatarPixels(user, member);
         }
         performance.mark("rustcanv-runtime-ready");
         window.benchmarkMemory = wasm.memory;

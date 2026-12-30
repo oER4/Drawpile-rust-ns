@@ -48,7 +48,40 @@ pub(super) fn open() -> io::Result<Pool> {
     ) ENGINE=InnoDB",
     )
     .map_err(failed)?;
+    c.query_drop(
+        "CREATE TABLE IF NOT EXISTS rc_layer_owners (
+        room VARBINARY(69) NOT NULL, client_id BIGINT UNSIGNED NOT NULL, traq_id VARBINARY(32) NOT NULL,
+        PRIMARY KEY(room, client_id), FOREIGN KEY(room) REFERENCES rc_rooms(name) ON DELETE CASCADE
+    ) ENGINE=InnoDB",
+    ).map_err(failed)?;
     Ok(pool)
+}
+
+pub(super) fn owners(pool: &Pool, name: &str) -> io::Result<Vec<(u64, String)>> {
+    pool.get_conn()
+        .map_err(failed)?
+        .exec(
+            "SELECT client_id,traq_id FROM rc_layer_owners WHERE room=?",
+            (name,),
+        )
+        .map_err(failed)
+}
+
+pub(super) fn remember(
+    pool: &Pool,
+    name: &str,
+    epoch: u64,
+    client: u64,
+    user: &str,
+) -> io::Result<()> {
+    let mut conn = pool.get_conn().map_err(failed)?;
+    conn.exec_drop(
+        "INSERT INTO rc_layer_owners (room,client_id,traq_id)
+         SELECT name,?,? FROM rc_rooms WHERE name=? AND epoch=?
+         ON DUPLICATE KEY UPDATE traq_id=VALUES(traq_id)",
+        (client, user, name, epoch),
+    )
+    .map_err(failed)
 }
 
 pub(super) fn list(pool: &Pool) -> io::Result<Vec<(String, u64)>> {

@@ -33,7 +33,8 @@ use web_sys::PointerEvent;
 struct Board {
     session: Replica,
     member: Option<String>,
-    member_icon: Option<Arc<RenderImage>>,
+    owner_names: BTreeMap<u64, String>,
+    owner_icons: std::cell::RefCell<BTreeMap<String, Option<Arc<RenderImage>>>>,
     layer_focus: Option<u64>,
     roster_focus: Option<Closure<dyn FnMut(String)>>,
     connection: Option<Connection>,

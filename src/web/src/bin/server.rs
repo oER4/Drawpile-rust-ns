@@ -48,6 +48,7 @@ mod server {
     #[derive(Clone)]
     struct RoomHandle {
         roster: presence::Roster,
+        log: store::RoomLog,
         state: Arc<Mutex<Room>>,
         queue: mpsc::Sender<Submission>,
     }
@@ -262,18 +263,24 @@ mod server {
     }
 
     impl RoomHandle {
-        fn start(room: Room, log: store::RoomLog, budget: snapshots::Budget) -> Self {
+        fn start(
+            room: Room,
+            log: store::RoomLog,
+            budget: snapshots::Budget,
+            roster: presence::Roster,
+        ) -> Self {
             // A restored history may need several frames before the next live edit.
             room.updated
                 .send_replace(Published::cursor(room.history.len()));
             let state = Arc::new(Mutex::new(room));
             let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
             tokio::spawn(snapshots::build(state.clone(), budget));
-            tokio::spawn(write_room(state.clone(), log, receiver));
+            tokio::spawn(write_room(state.clone(), log.clone(), receiver));
             Self {
                 state,
                 queue,
-                roster: presence::Roster::default(),
+                roster,
+                log,
             }
         }
     }
@@ -741,13 +748,19 @@ mod server {
             room.clone()
         } else {
             let reader = log.clone();
-            let Ok(Ok(loaded)) = tokio::task::spawn_blocking(move || reader.load()).await else {
+            let Ok(Ok((loaded, roster))) = tokio::task::spawn_blocking(move || {
+                let loaded = reader.load()?;
+                let roster = presence::Roster::new(reader.owners()?);
+                std::io::Result::Ok((loaded, roster))
+            })
+            .await
+            else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
             if expected.is_some_and(|epoch| epoch != loaded.epoch) {
                 return StatusCode::CONFLICT.into_response();
             }
-            let room = RoomHandle::start(loaded, log, server.snapshots);
+            let room = RoomHandle::start(loaded, log, server.snapshots, roster);
             rooms.insert(name, room.clone());
             room
         };

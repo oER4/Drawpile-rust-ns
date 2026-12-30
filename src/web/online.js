@@ -148,9 +148,19 @@ export function installRoster(member, focus) {
   };
 }
 
-// Reuse the already loaded profile image and convert once to GPUI's BGRA.
-export async function avatarPixels(member) {
-  const icon = document.querySelector("#avatar img") || await window.rustcanvIcon;
+// Discard full resolution peer images after conversion. GPUI retains only
+// the small circular BGRA thumbnail. The local profile already has an image.
+export async function avatarPixels(user, member) {
+  let icon;
+  if (user === member) {
+    icon = document.querySelector("#avatar img") || await window.rustcanvIcon;
+  } else {
+    icon = new Image();
+    icon.crossOrigin = "anonymous";
+    icon.referrerPolicy = "no-referrer";
+    icon.src = "https://q.trap.jp/api/v3/public/icon/" + encodeURIComponent(user);
+    try { await icon.decode(); } catch { icon = null; }
+  }
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 48;
   const ctx = canvas.getContext("2d");
@@ -164,7 +174,7 @@ export async function avatarPixels(member) {
     ctx.fillStyle = "#fff";
     ctx.font = "bold 26px system-ui";
     ctx.textAlign = "center";
-    ctx.fillText(member[0].toUpperCase(),24,33);
+    ctx.fillText(user[0].toUpperCase(),24,33);
   }
   const bytes = ctx.getImageData(0,0,48,48).data;
   for (let i=0; i<bytes.length; i+=4) {

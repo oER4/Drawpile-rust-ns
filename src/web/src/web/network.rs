@@ -16,7 +16,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace=window, js_name=rustcanvRoster)]
     fn roster(message: &str);
     #[wasm_bindgen(js_namespace=window, js_name=rustcanvAvatar)]
-    fn avatar() -> js_sys::Promise;
+    fn avatar(user: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace=window, js_name=rustcanvDrawing)]
     fn drawing(client: u64);
     #[wasm_bindgen(js_namespace=window, js_name=rustcanvNames)]
@@ -210,7 +210,51 @@ fn room_key(room: &str) -> String {
     key
 }
 
+#[derive(serde::Deserialize)]
+struct Presence {
+    owners: Option<std::collections::BTreeMap<u64, String>>,
+    join: Option<Arrival>,
+}
+#[derive(serde::Deserialize)]
+struct Arrival {
+    client: String,
+    user: String,
+}
+
 impl Board {
+    // Requested by rendered rows only, including the virtualized list. A None
+    // entry reserves the in-flight request across successive animation frames.
+    pub(super) fn owner_icon(
+        &self,
+        user: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        if let Some(icon) = self.owner_icons.borrow().get(user) {
+            return icon.clone();
+        }
+        self.owner_icons.borrow_mut().insert(user.to_owned(), None);
+        let pixels = wasm_bindgen_futures::JsFuture::from(avatar(user));
+        let user = user.to_owned();
+        cx.spawn(async move |board, app| {
+            if let Ok(bytes) = pixels.await
+                && let Some(image) =
+                    image::RgbaImage::from_raw(48, 48, js_sys::Uint8Array::new(&bytes).to_vec())
+            {
+                let _ = board.update(app, |board, cx| {
+                    let icon =
+                        gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(image)]);
+                    board
+                        .owner_icons
+                        .get_mut()
+                        .insert(user, Some(std::sync::Arc::new(icon)));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        None
+    }
+
     pub fn join_room(&mut self, cx: &mut Context<Self>) {
         let window = web_sys::window().unwrap();
         self.member = window
@@ -236,21 +280,6 @@ impl Board {
             });
             install_roster(focus.as_ref().unchecked_ref());
             self.roster_focus = Some(focus);
-            let pixels = wasm_bindgen_futures::JsFuture::from(avatar());
-            cx.spawn(async move |board, app| {
-                if let Ok(bytes) = pixels.await
-                    && let Some(image) =
-                        image::RgbaImage::from_raw(48, 48, js_sys::Uint8Array::new(&bytes).to_vec())
-                {
-                    let _ = board.update(app, |board, cx| {
-                        board.member_icon = Some(std::sync::Arc::new(gpui::RenderImage::new(
-                            smallvec::smallvec![image::Frame::new(image)],
-                        )));
-                        cx.notify();
-                    });
-                }
-            })
-            .detach();
         }
         self.session = Replica::new(0);
         let scheme = if location.protocol().unwrap() == "https:" {
@@ -371,6 +400,18 @@ impl Board {
                 }
                 if let Some(text) = data.as_string() {
                     if board.member.is_some() && text.starts_with('{') {
+                        if let Ok(update) = serde_json::from_str::<Presence>(&text) {
+                            if let Some(owners) = update.owners {
+                                board.owner_names = owners;
+                                cx.notify();
+                            }
+                            if let Some(arrival) = update.join
+                                && let Ok(client) = arrival.client.parse::<u64>()
+                            {
+                                board.owner_names.insert(client, arrival.user);
+                                cx.notify();
+                            }
+                        }
                         roster(&text);
                         return;
                     }

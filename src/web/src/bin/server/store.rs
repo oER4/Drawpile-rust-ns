@@ -7,6 +7,7 @@ use rustcanv_web::{session::Batch, wire};
 use std::{io, path::Path, sync::Arc};
 
 const LOG: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("room_log");
+const OWNERS: TableDefinition<(&str, u64), &str> = TableDefinition::new("layer_owners");
 const BINARY: u8 = 1;
 // A normal (uncompressed) sync frame, keyed by the first edit's index.
 const FRAME: u8 = 2;
@@ -145,6 +146,11 @@ impl Store {
                 table
                     .retain_in((name, 0)..=(name, u64::MAX), |_, _| false)
                     .map_err(io::Error::other)?;
+                write
+                    .open_table(OWNERS)
+                    .map_err(io::Error::other)?
+                    .retain_in((name, 0)..=(name, u64::MAX), |_, _| false)
+                    .map_err(io::Error::other)?;
             }
         }
         write.commit().map_err(io::Error::other)
@@ -172,6 +178,7 @@ pub fn open(path: &Path, hard: bool) -> io::Result<Store> {
         .map_err(io::Error::other)?;
     let write = db.begin_write().map_err(io::Error::other)?;
     write.open_table(LOG).map_err(io::Error::other)?;
+    write.open_table(OWNERS).map_err(io::Error::other)?;
     write.commit().map_err(io::Error::other)?;
     Ok(Store::Local(Arc::new(db)))
 }
@@ -334,6 +341,60 @@ mod tests {
 }
 
 impl RoomLog {
+    // Display metadata only. The layer's numeric owner and the authenticated
+    // connection are still the sole authority for edits.
+    pub fn owners(&self) -> io::Result<std::collections::BTreeMap<u64, String>> {
+        let Some(room_name) = self.name.strip_prefix("hard:") else {
+            return Ok(Default::default());
+        };
+        let name = self.name.as_str();
+        let entries = match &self.db {
+            Store::Maria(pool) => maria::owners(pool, name)?,
+            Store::Local(db) => {
+                let read = db.begin_read().map_err(io::Error::other)?;
+                let table = read.open_table(OWNERS).map_err(io::Error::other)?;
+                let mut rows = Vec::new();
+                for item in table
+                    .range((name, 0)..=(name, u64::MAX))
+                    .map_err(io::Error::other)?
+                {
+                    let (key, value) = item.map_err(io::Error::other)?;
+                    rows.push((key.value().1, value.value().to_owned()));
+                }
+                rows
+            }
+        };
+        Ok(entries
+            .into_iter()
+            .filter(|(id, user)| super::auth::Member(user.clone()).identity(room_name).1 == *id)
+            .collect())
+    }
+
+    pub fn remember(&self, epoch: u64, client: u64, user: &str) -> io::Result<()> {
+        let name = self.name.as_str();
+        let db = match &self.db {
+            Store::Maria(pool) => return maria::remember(pool, name, epoch, client, user),
+            Store::Local(db) => db,
+        };
+        let write = db.begin_write().map_err(io::Error::other)?;
+        {
+            let log = write.open_table(LOG).map_err(io::Error::other)?;
+            let row = log
+                .get((name, 0))
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("room missing"))?;
+            if serde_json::from_slice::<(u64, u64)>(row.value())?.0 != epoch {
+                return Err(io::Error::other("room replaced"));
+            }
+            write
+                .open_table(OWNERS)
+                .map_err(io::Error::other)?
+                .insert((name, client), user)
+                .map_err(io::Error::other)?;
+        }
+        write.commit().map_err(io::Error::other)
+    }
+
     pub fn load(&self) -> io::Result<Room> {
         let mut room = Room::new();
         let db = match &self.db {
