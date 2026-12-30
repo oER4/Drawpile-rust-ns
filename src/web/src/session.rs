@@ -26,6 +26,30 @@ pub enum Command {
 }
 
 impl Command {
+    /// Hard rooms have a fixed shared layer stack. Drawing and metadata may only
+    /// target the assigned layer. Undo/redo already index history by client.
+    pub fn allowed_on(&self, assigned: u64) -> bool {
+        match self {
+            Self::AddLayer(_)
+            | Self::Clear
+            | Self::ChangeLayer(
+                _,
+                LayerChange::Duplicate(_)
+                | LayerChange::MergeDown(_)
+                | LayerChange::Remove
+                | LayerChange::Move(_),
+            ) => false,
+            Self::LayerPoint(id, ..)
+            | Self::Raster(id, _)
+            | Self::Paste(id, _)
+            | Self::Copy(id, _)
+            | Self::Rename(id, _)
+            | Self::ChangeLayer(id, _) => *id == assigned,
+            Self::Point(..) => assigned == 0,
+            Self::End | Self::Undo | Self::Redo => true,
+        }
+    }
+
     pub fn valid(&self) -> bool {
         match self {
             Self::Rename(_, name) => {
@@ -76,6 +100,61 @@ impl Command {
                 *drawing = Document::default();
             }
         }
+    }
+}
+
+#[test]
+fn hard_room_layer_capability_excludes_stack_changes_and_foreign_edits() {
+    use Command::*;
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        w: 8,
+        h: 8,
+    };
+    for command in [
+        AddLayer(12),
+        Clear,
+        ChangeLayer(7, LayerChange::Duplicate(12)),
+        ChangeLayer(7, LayerChange::MergeDown(0)),
+        ChangeLayer(7, LayerChange::Move(true)),
+        ChangeLayer(7, LayerChange::Remove),
+        ChangeLayer(0, LayerChange::Lock(true)),
+        ChangeLayer(0, LayerChange::Visible(false)),
+        Rename(0, "Other".into()),
+        Copy(0, rect),
+        Paste(0, rect),
+        Raster(0, crate::raster::Raster::Delete(rect)),
+        LayerPoint(
+            0,
+            Brush::default(),
+            Sample {
+                x: 1.,
+                y: 1.,
+                pressure: 1.,
+            },
+        ),
+        Point(
+            Brush::default(),
+            Sample {
+                x: 1.,
+                y: 1.,
+                pressure: 1.,
+            },
+        ),
+    ] {
+        assert!(!command.allowed_on(7), "{command:?}");
+    }
+    for command in [
+        Rename(7, "My layer".into()),
+        Copy(7, rect),
+        Paste(7, rect),
+        ChangeLayer(7, LayerChange::Opacity(80)),
+        Undo,
+        Redo,
+        End,
+    ] {
+        assert!(command.allowed_on(7), "{command:?}");
     }
 }
 

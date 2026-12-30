@@ -102,6 +102,10 @@ impl Board {
         menu
     }
 
+    fn personal_layers(&self) -> bool {
+        self.connection.is_some() && self.member.is_some()
+    }
+
     pub fn owns(&self, id: u64) -> bool {
         self.session
             .drawing
@@ -110,9 +114,10 @@ impl Board {
     }
 
     pub fn owns_layer(&self, layer: &Layer) -> bool {
-        self.connection
-            .as_ref()
-            .is_none_or(|conn| layer.owned_by(self.session.client(), conn.base_owner))
+        self.connection.as_ref().is_none_or(|conn| {
+            layer.owned_by(self.session.client(), conn.base_owner)
+                && (self.member.is_none() || conn.assigned == Some(layer.id))
+        })
     }
 
     pub fn filter_layers(&self) -> bool {
@@ -151,7 +156,10 @@ impl Board {
             return false;
         }
         if !self.select_owned_layer() {
-            if self.session.client() == 0 || self.session.drawing.layers.len() >= MAX_LAYERS {
+            if self.personal_layers()
+                || self.session.client() == 0
+                || self.session.drawing.layers.len() >= MAX_LAYERS
+            {
                 return false;
             }
             let id = random_id();
@@ -166,6 +174,15 @@ impl Board {
 
     pub fn action(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.connection.is_some() && self.session.client() == 0 {
+            return;
+        }
+        if self.personal_layers()
+            && !self
+                .connection
+                .as_ref()
+                .and_then(|c| c.assigned)
+                .is_some_and(|id| command.allowed_on(id))
+        {
             return;
         }
         let merged = match &command {
@@ -595,9 +612,9 @@ impl Board {
             .when(self.member.is_some(), |bar| {
                 // Reserve the right edge for the HTML profile and traQ avatar.
                 bar.pr(if window.viewport_size().width >= px(960.) {
-                    px(188.)
+                    px(if self.personal_layers() { 232. } else { 188. })
                 } else {
-                    px(48.)
+                    px(if self.personal_layers() { 116. } else { 48. })
                 })
             })
             .gap_1()
@@ -726,6 +743,8 @@ impl Board {
         let visible = layer.visible;
         let own = self.owns_layer(layer);
         let selected = own && self.active == id;
+        let focused = self.layer_focus == Some(id);
+        let icon = self.member_icon.clone();
         let mode = layer.blend.label();
         let compact = window.viewport_size().width < px(680.);
         let image = self
@@ -743,30 +762,63 @@ impl Board {
             .rounded_sm()
             .when(own, |row| row.cursor_pointer())
             .border_l_2()
-            .border_color(rgb(if selected { 0x71a6ff } else { 0x373c46 }))
+            .border_color(rgb(if focused {
+                0x70edc0
+            } else if selected {
+                0x71a6ff
+            } else {
+                0x373c46
+            }))
             .bg(rgb(if selected { 0x2c4771 } else { 0x2c3039 }))
             .hover(|style| style.bg(rgb(if selected { 0x34517f } else { 0x383d47 })))
-            .child(
-                div()
-                    .id("visibility")
-                    .flex_none()
-                    .text_xs()
-                    .text_color(rgb(if visible { 0xdce6f5 } else { 0x9099a6 }))
-                    .child(if !own {
-                        "View"
-                    } else if visible {
-                        "Hide"
-                    } else {
-                        "Show"
-                    })
-                    .on_click(cx.listener(move |board, _, _, cx| {
-                        cx.stop_propagation();
-                        if !own {
-                            return;
-                        }
-                        board.action(Command::ChangeLayer(id, LayerChange::Visible(!visible)), cx);
-                    })),
-            )
+            .when(focused, |row| row.bg(rgb(0x21564f)))
+            .when(own && self.personal_layers(), |row| {
+                row.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            if let Some(icon) = icon {
+                                let _ = window.paint_image(
+                                    bounds,
+                                    bounds,
+                                    gpui::Corners::default(),
+                                    icon,
+                                    0,
+                                    false,
+                                );
+                            }
+                        },
+                    )
+                    .size(px(25.))
+                    .flex_none(),
+                )
+            })
+            .when(!own || !self.personal_layers(), |row| {
+                row.child(
+                    div()
+                        .id("visibility")
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(if visible { 0xdce6f5 } else { 0x9099a6 }))
+                        .child(if !own {
+                            "View"
+                        } else if visible {
+                            "Hide"
+                        } else {
+                            "Show"
+                        })
+                        .on_click(cx.listener(move |board, _, _, cx| {
+                            cx.stop_propagation();
+                            if !own {
+                                return;
+                            }
+                            board.action(
+                                Command::ChangeLayer(id, LayerChange::Visible(!visible)),
+                                cx,
+                            );
+                        })),
+                )
+            })
             .child(
                 gpui::canvas(
                     |_, _, _| (),
@@ -832,7 +884,14 @@ impl Board {
         let compact = window.viewport_size().width < px(680.);
         let width = super::panel_widths(window).1;
         let mine = self.filter_layers();
-        let visible_count = if mine {
+        let personal = self.personal_layers();
+        let focus = self.layer_focus;
+        let visible_count = if let Some(id) = focus {
+            layers
+                .iter()
+                .filter(|l| l.id == id || self.owns_layer(l))
+                .count()
+        } else if mine || focus.is_some() {
             layers.iter().filter(|layer| self.owns_layer(layer)).count()
         } else {
             layers.len()
@@ -877,24 +936,41 @@ impl Board {
                     .justify_between()
                     .child(div().text_sm().child(title))
                     .when(self.connection.is_some(), |header| {
-                        header.child(button("Mine", mine).text_xs().px_1().on_click(cx.listener(
-                            move |board, _, _, cx| {
-                                board.mine_only = Some(!mine);
-                                cx.notify();
-                            },
-                        )))
+                        header.child(
+                            button(
+                                if focus.is_some() { "Back" } else { "Mine" },
+                                mine && focus.is_none(),
+                            )
+                            .text_xs()
+                            .px_1()
+                            .on_click(cx.listener(
+                                move |board, _, _, cx| {
+                                    if board.layer_focus.take().is_none() {
+                                        board.mine_only = Some(!mine);
+                                    } else if let Some(body) = web_sys::window()
+                                        .and_then(|w| w.document())
+                                        .and_then(|d| d.body())
+                                    {
+                                        let _ = body.remove_attribute("data-focused-layer");
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
                     })
-                    .child(
-                        button("Add", false)
-                            .opacity(if layers.len() < MAX_LAYERS { 1. } else { 0.4 })
-                            .on_click(cx.listener(|board, _, _, cx| {
-                                if board.session.drawing.layers.len() < MAX_LAYERS {
-                                    let id = random_id();
-                                    board.action(Command::AddLayer(id), cx);
-                                    board.active = id;
-                                }
-                            })),
-                    ),
+                    .when(!personal, |header| {
+                        header.child(
+                            button("Add", false)
+                                .opacity(if layers.len() < MAX_LAYERS { 1. } else { 0.4 })
+                                .on_click(cx.listener(|board, _, _, cx| {
+                                    if board.session.drawing.layers.len() < MAX_LAYERS {
+                                        let id = random_id();
+                                        board.action(Command::AddLayer(id), cx);
+                                        board.active = id;
+                                    }
+                                })),
+                        )
+                    }),
             );
         let virtualized = pin && visible_count > 32;
         let mut rows = div()
@@ -944,7 +1020,7 @@ impl Board {
         for (index, layer) in layers.iter().enumerate().rev() {
             let id = layer.id;
             let own = self.owns_layer(layer);
-            if mine && !own {
+            if !own && focus.map_or(mine, |target| target != id) {
                 continue;
             }
             let selected = own && active == id;
@@ -976,7 +1052,7 @@ impl Board {
                     }))
                 };
                 panel = panel
-                    .child(
+                    .when(!personal, |panel| panel.child(
                         div()
                             .flex()
                             .flex_wrap()
@@ -997,7 +1073,7 @@ impl Board {
                                         }
                                     })),
                             ),
-                    )
+                    ))
                     .child(
                         div()
                             .flex()
@@ -1026,7 +1102,8 @@ impl Board {
                         .child(control("Rename").on_click(cx.listener(move |board, _, _, cx| {
                             board.rename_layer(id, &name, cx);
                         })))
-                        .child(control("Copy").opacity(if layers.len() < MAX_LAYERS { 1. } else { 0.4 })
+                        .when(personal,|bar|bar.child(action(if layer.visible {"Hide"} else {"Show"},LayerChange::Visible(!layer.visible),cx)))
+                        .when(!personal,|bar|bar.child(control("Copy").opacity(if layers.len() < MAX_LAYERS { 1. } else { 0.4 })
                             .on_click(cx.listener(move |board, _, _, cx| {
                                 if board.session.drawing.layers.len() < MAX_LAYERS {
                                     let copy = random_id();
@@ -1041,7 +1118,7 @@ impl Board {
                                 board.confirm_action(
                                     "Merge with the layer below? Undo history for both layers will be cleared.",
                                     Command::ChangeLayer(id, LayerChange::MergeDown(below)), cx);
-                            }))));
+                            })))));
             }
         }
         panel.child(rows)

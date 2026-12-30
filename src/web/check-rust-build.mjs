@@ -97,7 +97,7 @@ assert.deepEqual([...new Set(WebAssembly.Module.imports(mod).map(entry => entry.
 for (const name of ["start", "pressure_preview", "encode_image", "history_buffer_bytes", "history_allocated_bytes", "history_offloaded_bytes", "history_restored_blocks"]) {
   assert(WebAssembly.Module.exports(mod).some(entry => entry.name === name && entry.kind === "function"), name);
 }
-for (const name of ["export-worker.js", "history.js", "brush.js"]) {
+for (const name of ["export-worker.js", "history.js", "brush.js", "online.js"]) {
   const asset = readFileSync(new URL(name, dist));
   assert(asset.equals(readFileSync(new URL(name, import.meta.url))));
   assert(asset.equals(gunzipSync(readFileSync(new URL(name + ".gz", dist)))));

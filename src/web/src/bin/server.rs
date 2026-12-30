@@ -7,6 +7,7 @@ mod server {
     mod assets;
     mod auth;
     mod lobby;
+    mod presence;
     use assets::asset;
     mod history;
     mod snapshots;
@@ -46,6 +47,7 @@ mod server {
     }
     #[derive(Clone)]
     struct RoomHandle {
+        roster: presence::Roster,
         state: Arc<Mutex<Room>>,
         queue: mpsc::Sender<Submission>,
     }
@@ -268,7 +270,11 @@ mod server {
             let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
             tokio::spawn(snapshots::build(state.clone(), budget));
             tokio::spawn(write_room(state.clone(), log, receiver));
-            Self { state, queue }
+            Self {
+                state,
+                queue,
+                roster: presence::Roster::default(),
+            }
         }
     }
 
@@ -778,7 +784,7 @@ mod server {
                 None,
             )
         };
-        let (mut updates, mut offset, snapshot, identity) = {
+        {
             let mut room = room.state.lock().await;
             if let Some(writer) = &writer {
                 room.writers.retain(|_, w| w.strong_count() > 0);
@@ -792,8 +798,29 @@ mod server {
             if room.base_owner == 0 && room.history.len() == 0 {
                 room.base_owner = client;
             }
+        }
+        let mut online = if let Some(writer) = &writer {
+            let user = key.strip_prefix("traq:").unwrap();
+            let Ok(Some(subscription)) = tokio::time::timeout(
+                Duration::from_secs(30),
+                presence::assign(&room, client, user, writer),
+            )
+            .await
+            else {
+                close(&mut socket, 1008, "Layer unavailable").await;
+                return;
+            };
+            Some(subscription)
+        } else {
+            None
+        };
+        let (mut updates, mut offset, snapshot, identity) = {
+            let room = room.state.lock().await;
             let last = room.last_id.get(&client).copied().unwrap_or(0);
-            let identity = format!("{client}:{}:{last}", room.base_owner);
+            let mut identity = format!("{client}:{}:{last}", room.base_owner);
+            if let Some(member) = &online {
+                identity.push_str(&format!(":{}", member.layer));
+            }
             let mut offset = if cursor.epoch == room.epoch && cursor.offset <= room.history.len() {
                 cursor.offset
             } else {
@@ -810,6 +837,11 @@ mod server {
             (room.updated.subscribe(), offset, snapshot, identity)
         };
         if socket.send(Message::Text(identity.into())).await.is_err() {
+            return;
+        }
+        if let Some(member) = online.as_mut()
+            && socket.send(member.snapshot()).await.is_err()
+        {
             return;
         }
         let (reject, mut rejected) = mpsc::channel(1);
@@ -866,6 +898,11 @@ mod server {
             }
             tokio::select! {
                 _ = rejected.recv() => break,
+                event = async { online.as_mut().unwrap().next().await }, if online.is_some() => {
+                    if !matches!(tokio::time::timeout(Duration::from_secs(10),socket.send(event)).await,Ok(Ok(()))) {
+                        return;
+                    }
+                }
                 result = updates.changed() => if result.is_err() { return; },
                 _ = ping.tick() => {
                     if last_seen.elapsed() > Duration::from_secs(60) || socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -877,7 +914,8 @@ mod server {
                     match msg {
                         Some(Ok(Message::Binary(bytes))) => {
                             let Some(batch) = wire::decode_batch(&bytes) else { break };
-                            if batch.client != client { break; }
+                            if batch.client != client || online.as_ref().is_some_and(|member|
+                                batch.commands.iter().any(|cmd| !cmd.allowed_on(member.layer))) { break; }
                             let received = Instant::now();
                             if room.queue.send(Submission { batch, writer: writer.clone(), reject: reject.clone(), received }).await.is_err() { break; }
                         }
@@ -943,6 +981,7 @@ mod server {
         let app = Router::new()
             .route("/", index)
             .route("/brush.js", asset(&dist, "brush.js", "text/javascript")?)
+            .route("/online.js", asset(&dist, "online.js", "text/javascript")?)
             .route(
                 "/rustcanv.js",
                 asset(&dist, "rustcanv.js", "text/javascript")?,

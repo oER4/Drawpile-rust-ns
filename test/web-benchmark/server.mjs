@@ -20,6 +20,7 @@ export async function serve(root) {
   const assets = ["rustcanv.js", "rustcanv_bg.wasm", "export-worker.js"];
   if (html.includes('"./history.js"')) assets.push("history.js");
   if (html.includes('"./brush.js"')) assets.push("brush.js");
+  if (html.includes('"./online.js"')) assets.push("online.js");
   for (const name of ["index.html", ...assets]) {
     let body;
     try {

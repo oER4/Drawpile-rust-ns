@@ -33,6 +33,9 @@ use web_sys::PointerEvent;
 struct Board {
     session: Replica,
     member: Option<String>,
+    member_icon: Option<Arc<RenderImage>>,
+    layer_focus: Option<u64>,
+    roster_focus: Option<Closure<dyn FnMut(String)>>,
     connection: Option<Connection>,
     brush: Brush,
     pen: crate::stabilizer::Input,

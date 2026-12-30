@@ -49,6 +49,20 @@
     #account-name { max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
     #avatar { position: relative; width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: #465568; text-align: center; line-height: 28px; border: 1px solid #7286a3; }
     #avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #24272e; }
+    #people { padding: 5px 9px; background: #31435c; color: #e1edff; font-size: 13px; }
+    #people[aria-expanded="true"] { background: #315f9f; }
+    #roster { position: fixed; z-index: 4; top: 48px; right: 10px; width: min(312px, 92vw); color: #eef3fa; background: #22252c; box-shadow: 0 12px 36px #0008; border: 1px solid #434958; border-radius: 10px; font: 14px system-ui; }
+    #roster header { display: flex; justify-content: space-between; align-items: center; margin: 8px 12px; font-weight: 600; }
+    #roster header button { background: transparent; color: inherit; font-size: 18px; padding: 3px 8px; }
+    #roster input { box-sizing: border-box; width: calc(100% - 24px); margin: 0 12px 8px; padding: 8px; color: inherit; background: #191c21; border: 1px solid #495263; border-radius: 5px; }
+    #people-list { max-height: min(58vh,480px); overflow-y: auto; overscroll-behavior: contain; padding: 0 6px 6px; }
+    #people-list button:not([hidden]) { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; color: inherit; padding: 9px; background: transparent; }
+    #people-list button:is(:hover,[aria-pressed=true]) { background: #304565; }
+    #people-list span, #people-list img { display: block; width: 32px; height: 32px; border-radius: 50%; background: #405472; text-align: center; line-height: 32px; }
+    #people-list div { flex: 1; min-width: 0; }
+    #people-list :is(small,strong) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #people-list :is(small,em) { color: #b1bed1; font-size: 12px; font-style: normal; }
+    #people-list .drawing em { color: #65e0bd; }
     @media (max-width: 959px) { body[data-ready] #account-name { display: none; } }
   </style>
 </head>
@@ -91,7 +105,10 @@
       icon.alt = "";
       icon.crossOrigin = "anonymous";
       icon.referrerPolicy = "no-referrer";
-      icon.onload = () => avatar.append(icon);
+      window.rustcanvIcon = new Promise(resolve => {
+        icon.onload = () => { avatar.append(icon); resolve(icon); };
+        icon.onerror = () => resolve(null);
+      });
       icon.src = "https://q.trap.jp/api/v3/public/icon/" + encodeURIComponent(member);
     }
     // Queue a regular task. A chain of boosted scheduler.yield continuations
@@ -278,6 +295,11 @@
           const { editDynamics } = await import("./brush.js");
           return editDynamics(api.pressure_preview, ...args);
         };
+        if (member && url.searchParams.has("room")) {
+          const {installRoster, avatarPixels} = await import("./online.js");
+          window.rustcanvInstallRoster = focus => installRoster(member,focus);
+          window.rustcanvAvatar = () => avatarPixels(member);
+        }
         performance.mark("rustcanv-runtime-ready");
         window.benchmarkMemory = wasm.memory;
         window.benchmarkHistoryBytes = history_buffer_bytes;

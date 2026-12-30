@@ -61,7 +61,7 @@ impl Board {
             keep
         });
         for layer in &drawing.layers {
-            if mine && !self.owns_layer(layer) {
+            if !self.owns_layer(layer) && self.layer_focus.map_or(mine, |id| id != layer.id) {
                 continue;
             }
             let tiles = &layer.drawing.tiles;

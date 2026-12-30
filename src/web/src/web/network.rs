@@ -11,6 +11,16 @@ use web_sys::{CloseEvent, MessageEvent, UrlSearchParams, WebSocket};
 extern "C" {
     #[wasm_bindgen(js_namespace = window, js_name = rustcanvRetryDelay)]
     fn retry_delay(ms: u32) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace=window, js_name=rustcanvInstallRoster)]
+    fn install_roster(focus: &js_sys::Function);
+    #[wasm_bindgen(js_namespace=window, js_name=rustcanvRoster)]
+    fn roster(message: &str);
+    #[wasm_bindgen(js_namespace=window, js_name=rustcanvAvatar)]
+    fn avatar() -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace=window, js_name=rustcanvDrawing)]
+    fn drawing(client: u64);
+    #[wasm_bindgen(js_namespace=window, js_name=rustcanvNames)]
+    fn layer_names(names: &str);
 }
 
 // Chrome can deliver the entire checkpoint and its trailing log before
@@ -138,6 +148,7 @@ pub struct Connection {
     packed: bool,
     key: String,
     pub base_owner: u64,
+    pub assigned: Option<u64>,
     pub(super) initial_sync_complete: bool,
 }
 
@@ -214,6 +225,33 @@ impl Board {
         let Some(room) = params.get("room") else {
             return;
         };
+        if self.member.is_some() {
+            let board = cx.weak_entity();
+            let mut app = cx.to_async();
+            let focus = Closure::<dyn FnMut(String)>::new(move |layer: String| {
+                let _ = board.update(&mut app, |board, cx| {
+                    board.layer_focus = layer.parse().ok();
+                    cx.notify();
+                });
+            });
+            install_roster(focus.as_ref().unchecked_ref());
+            self.roster_focus = Some(focus);
+            let pixels = wasm_bindgen_futures::JsFuture::from(avatar());
+            cx.spawn(async move |board, app| {
+                if let Ok(bytes) = pixels.await
+                    && let Some(image) =
+                        image::RgbaImage::from_raw(48, 48, js_sys::Uint8Array::new(&bytes).to_vec())
+                {
+                    let _ = board.update(app, |board, cx| {
+                        board.member_icon = Some(std::sync::Arc::new(gpui::RenderImage::new(
+                            smallvec::smallvec![image::Frame::new(image)],
+                        )));
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         self.session = Replica::new(0);
         let scheme = if location.protocol().unwrap() == "https:" {
             "wss"
@@ -233,6 +271,7 @@ impl Board {
                 .as_ref()
                 .map_or_else(|| room_key(&room), |name| format!("traq:{name}")),
             base_owner: 0,
+            assigned: None,
             initial_sync_complete: false,
         });
         if room.is_empty()
@@ -331,12 +370,17 @@ impl Board {
                     return;
                 }
                 if let Some(text) = data.as_string() {
+                    if board.member.is_some() && text.starts_with('{') {
+                        roster(&text);
+                        return;
+                    }
                     let mut fields = text.split(':').map(str::parse::<u64>);
                     if let (Some(Ok(client)), Some(Ok(base_owner)), Some(Ok(last))) =
                         (fields.next(), fields.next(), fields.next())
                     {
                         board.session.identify(client, last);
                         connection.base_owner = base_owner;
+                        connection.assigned = fields.next().and_then(Result::ok);
                     } else {
                         let _ = connection.socket.as_ref().unwrap().ws.close();
                     }
@@ -389,10 +433,41 @@ impl Board {
                 }
                 let was_connected = connection.status == "Connected";
                 let connected = sync.ready && !was_connected;
+                let mut names_changed = connected;
+                if board.member.is_some() && was_connected {
+                    use crate::session::Command;
+                    for batch in &sync.batches {
+                        if batch.commands.iter().any(|c| {
+                            matches!(
+                                c,
+                                Command::LayerPoint(..)
+                                    | Command::Point(..)
+                                    | Command::Raster(..)
+                                    | Command::Paste(..)
+                            )
+                        }) {
+                            drawing(batch.client);
+                        }
+                        names_changed |= batch
+                            .commands
+                            .iter()
+                            .any(|c| matches!(c, Command::AddLayer(_) | Command::Rename(..)));
+                    }
+                }
                 let Some(redraw) = board.session.receive(sync, &mut board.dirty) else {
                     let _ = connection.socket.as_ref().unwrap().ws.close();
                     return;
                 };
+                if names_changed && board.member.is_some() {
+                    let names: Vec<_> = board
+                        .session
+                        .drawing
+                        .layers
+                        .iter()
+                        .map(|l| (l.id.to_string(), &l.name))
+                        .collect();
+                    layer_names(&serde_json::to_string(&names).unwrap());
+                }
                 if connected {
                     connection.status = "Connected";
                     connection.retry = 0;
@@ -418,6 +493,9 @@ impl Board {
             let _ = board.update(&mut app, |board, cx| {
                 let connection = board.connection.as_mut().unwrap();
                 connection.status = "Offline";
+                if board.member.is_some() {
+                    roster(r#"{"online":[]}"#);
+                }
                 board.session.reconnect();
                 match event.code() {
                     1008 => connection.status = "Room unavailable",

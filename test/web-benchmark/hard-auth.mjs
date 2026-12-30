@@ -7,6 +7,7 @@ import { createServer, request } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { PNG } from "pngjs";
 
 const cwd = fileURLToPath(new URL("../../src/web/", import.meta.url));
 mkdirSync("results", { recursive: true });
@@ -87,9 +88,9 @@ async function pageFor(name, url) {
     };
   });
   await page.route("https://q.trap.jp/**", route => {
-    assert.equal(route.request().url(), "https://q.trap.jp/api/v3/public/icon/" + name);
+    assert.match(route.request().url(), /^https:\/\/q\.trap\.jp\/api\/v3\/public\/icon\/(Alice_1|Bob)$/);
     assert.equal(route.request().headers().referer, undefined);
-    return route.fulfill({ status: name === "Bob" ? 404 : 200,
+    return route.fulfill({ status: route.request().url().endsWith("/Bob") ? 404 : 200,
       headers: { "Access-Control-Allow-Origin": "*" }, contentType: "image/svg+xml",
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>' });
   });
@@ -113,13 +114,13 @@ async function probe(page, hello, editAs) {
     socket.onopen = () => socket.send(hello);
     socket.onmessage = ({ data }) => {
       if (typeof data === "string") {
-        identity = data.split(":");
+        if (!data.startsWith("{")) identity = data.split(":");
       } else if (editAs && !synced) {
         synced = true;
-        const json = new TextEncoder().encode('[{"Rename":[0,"New name"]}]');
+        const json = new TextEncoder().encode(editAs === "extra" ? '[{"AddLayer":456}]' : '[{"Rename":[0,"New name"]}]');
         const bytes = new Uint8Array(17 + json.length);
         const view = new DataView(bytes.buffer);
-        view.setBigUint64(0, BigInt(editAs === "self" ? identity[0] : editAs), true);
+        view.setBigUint64(0, BigInt(["self","extra"].includes(editAs) ? identity[0] : editAs), true);
         view.setBigUint64(8, BigInt(identity[2]) + 1n, true);
         bytes.set(json, 17);
         socket.send(bytes);
@@ -163,7 +164,7 @@ try {
   const generation = (await catalog()).rooms[0].generation;
   assert.equal(await change("Bob","test",generation),403);
   assert.equal(await change("Alice_1","test","stale"),412);
-  for (const path of ["/?user=Alice", "/rustcanv.js", "/rustcanv_bg.wasm", "/history.js", "/brush.js", "/export-worker.js"]) {
+  for (const path of ["/?user=Alice", "/rustcanv.js", "/rustcanv_bg.wasm", "/history.js", "/brush.js", "/online.js", "/export-worker.js"]) {
     assert.equal((await fetch(backend + path)).status, 401);
   }
   await denied({}, 401);
@@ -195,6 +196,34 @@ try {
   const echo = (await ws).waitForEvent("framereceived");
   await alice.mouse.click(450, 320);
   await echo;
+  const secondPage = await pageFor("Bob",url);
+  await secondPage.locator("#lobby li").filter({hasText:/^test1人/}).getByText("参加").click();
+  await secondPage.waitForSelector("body[data-ready]:not([data-catching-up])");
+  await alice.locator("#people").click();
+  const online = alice.locator("#people-list button");
+  const peer = online.filter({hasText:"@Bob"});
+  await peer.waitFor();
+  assert.equal(await online.count(),2);
+  assert.match(await peer.textContent(), /#2 · Layer 2/);
+  assert.match(await online.first().textContent(), /@Alice_1.*#1/);
+  await secondPage.mouse.click(420,340);
+  await peer.getByText("描画中").waitFor();
+  await alice.screenshot({path:"results/online.png"});
+  await peer.getByText("待機中").waitFor();
+  await alice.locator("#roster input").fill("Bob");
+  assert.equal(await online.filter({visible:true}).count(),1);
+  await peer.click();
+  await alice.waitForSelector("#roster",{state:"hidden"});
+  const until = Date.now() + 5000;
+  for (;;) {
+    const png = PNG.sync.read(await alice.screenshot({path:"results/assigned-layer.png"}));
+    // The highlighted row has a teal background. Wait for the GPUI render
+    // rather than assuming the next animation frame has reached the screen.
+    if (png.data.includes(Buffer.from([33,86,79,255]))) break;
+    assert(Date.now() < until, "selected participant layer was not highlighted");
+  }
+  await secondPage.close();
+  await alice.waitForFunction(()=>document.querySelector("#people").textContent==="1人");
   // Change the proxy identity between the page load and a real WASM retry.
   member = "Bob";
   await alice.evaluate(() => window.firstSocket.close());
@@ -212,12 +241,19 @@ try {
   assert.notEqual(other.identity[0], owner);
   assert.equal(other.identity[1], owner);
   assert.equal(other.code, 1008);
+  assert.equal(other.identity[3],other.identity[0]);
+  assert.equal((await probe(bob, "traq:Bob", "extra")).code, 1008);
   assert.equal((await probe(bob, "traq:Bob", owner)).code, 1008);
   await bob.close();
   await stop();
   await start("hard");
   assert.deepEqual((await catalog()).rooms.map(r=>r.name),["test","test2"]);
   assert.equal(await change("Alice_1","test",generation),403);
+  const returning = await pageFor("Bob",url);
+  const reopened = await probe(returning,"traq:Bob");
+  assert.equal(reopened.identity[3],other.identity[3]);
+  assert(BigInt(reopened.identity[2]) > 1n);
+  await returning.close();
   const again = await pageFor("Alice_1", url);
   const resumed = await probe(again, "traq:Alice_1", "self");
   assert.equal(resumed.identity[0], owner);
@@ -247,7 +283,7 @@ try {
   const anon = await probe(local, "a".repeat(64));
   assert.notEqual(anon.identity[1], owner);
   assert.equal(anon.identity[2], "0");
-  console.log("Room catalog, permissions, create/delete, hard auth, avatar, WS binding, layer ownership, restart and local isolation passed");
+  console.log("Online roster, activity, assigned layers, room catalog, permissions, create/delete, hard auth, avatar, WS binding, layer ownership, restart and local isolation passed");
 } finally {
   await browser?.close();
   proxy.close();

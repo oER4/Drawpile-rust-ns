@@ -417,7 +417,8 @@ impl Board {
     }
 
     pub fn copy_selection(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if self.pointer.is_some() || (cut && !self.can_edit_selection()) {
+        if !self.owns(self.active) || self.pointer.is_some() || (cut && !self.can_edit_selection())
+        {
             return;
         }
         if let Some(rect) = self.view.selection {
