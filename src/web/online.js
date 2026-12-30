@@ -22,6 +22,21 @@ export function installRoster(member, focus) {
   const names = new Map();
   const active = new Map();
   const rows = new Map();
+  // Observe the visible placeholder, not a detached lazy image. A detached
+  // image may never start loading until it is already in the browser cache.
+  const avatars = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      avatars.unobserve(target);
+      const icon = new Image();
+      icon.alt = "";
+      icon.crossOrigin = "anonymous";
+      icon.referrerPolicy = "no-referrer";
+      icon.onload = () => target.replaceChildren(icon);
+      icon.onerror = () => { target.dataset.retry = "true"; };
+      icon.src = "https://q.trap.jp/api/v3/public/icon/" + encodeURIComponent(target.dataset.user);
+    }
+  }, {root:list, rootMargin:"96px 0px"});
   const selected = () => document.body.dataset.focusedLayer;
   function select(id) {
     if (id) document.body.dataset.focusedLayer = id;
@@ -56,7 +71,11 @@ export function installRoster(member, focus) {
     if (panel.hidden) return;
     const sorted = [...online.values()].sort((a,b) => a.number - b.number);
     for (const [id,row] of rows) {
-      if (!online.has(id)) { row.remove(); rows.delete(id); }
+      if (!online.has(id)) {
+        avatars.unobserve(row.querySelector("span"));
+        row.remove();
+        rows.delete(id);
+      }
     }
     for (const entry of sorted) {
       let row = rows.get(entry.client);
@@ -65,13 +84,8 @@ export function installRoster(member, focus) {
         row.innerHTML = '<span></span><div><strong></strong><small></small></div><em>待機中</em>';
         const avatar = row.querySelector("span");
         avatar.textContent = entry.user[0].toUpperCase();
-        const icon = new Image();
-        icon.loading = "lazy";
-        icon.alt = "";
-        icon.crossOrigin = "anonymous";
-        icon.referrerPolicy = "no-referrer";
-        icon.onload = () => avatar.replaceChildren(icon);
-        icon.src = "https://q.trap.jp/api/v3/public/icon/" + encodeURIComponent(entry.user);
+        avatar.dataset.user = entry.user;
+        avatars.observe(avatar);
         row.querySelector("strong").textContent = "@" + entry.user + (member === entry.user ? "（自分）" : "");
         row.onclick = () => {
           select(selected() === entry.layer ? undefined : entry.layer);
@@ -90,7 +104,14 @@ export function installRoster(member, focus) {
   function show(open) {
     panel.hidden = !open;
     toggle.setAttribute("aria-expanded",String(open));
-    if (open) { render(); search.focus(); }
+    if (open) {
+      render();
+      for (const avatar of list.querySelectorAll("span[data-retry]")) {
+        delete avatar.dataset.retry;
+        avatars.observe(avatar);
+      }
+      search.focus();
+    }
     else { clearInterval(timer); timer = null; toggle.focus(); }
   }
   toggle.onclick = () => show(panel.hidden);

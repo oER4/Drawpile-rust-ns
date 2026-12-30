@@ -87,12 +87,20 @@ async function pageFor(name, url) {
       }
     };
   });
+  const iconAttempts = new Set();
   await page.route("https://q.trap.jp/**", route => {
     assert.match(route.request().url(), /^https:\/\/q\.trap\.jp\/api\/v3\/public\/icon\/(Alice_1|Bob)$/);
     assert.equal(route.request().headers().referer, undefined);
-    return route.fulfill({ status: route.request().url().endsWith("/Bob") ? 404 : 200,
+    // Bob's browser simulates a failed first request. Alice must load Bob's
+    // previously uncached icon when his row becomes visible.
+    if (name === "Bob" && !iconAttempts.has(route.request().url())) {
+      iconAttempts.add(route.request().url());
+      return route.fulfill({status:404, headers: {"Access-Control-Allow-Origin":"*"},
+        contentType:"text/plain", body:"Not Found"});
+    }
+    return route.fulfill({ status: 200,
       headers: { "Access-Control-Allow-Origin": "*" }, contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>' });
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="${route.request().url().endsWith("/Bob") ? "#36af9e" : "#5264bf"}"/></svg>` });
   });
   const response = await page.goto(url + "/?room=test");
   assert.equal(await page.title(), "rustcanv");
@@ -206,6 +214,20 @@ try {
   assert.equal(await online.count(),2);
   assert.match(await peer.textContent(), /#2 · Layer 2/);
   assert.match(await online.first().textContent(), /@Alice_1.*#1/);
+  const peerIcon = peer.locator("img");
+  await peerIcon.waitFor({timeout:5000});
+  assert.equal(await peerIcon.evaluate(img => img.naturalWidth),32);
+  assert.equal(await peerIcon.getAttribute("src"),"https://q.trap.jp/api/v3/public/icon/Bob");
+  const failedIcon = secondPage.waitForResponse(response => response.url().endsWith("/icon/Alice_1"));
+  await secondPage.locator("#people").click();
+  assert.equal((await failedIcon).status(),404);
+  const aliceRow = secondPage.locator("#people-list button").filter({hasText:"@Alice_1"});
+  await aliceRow.locator("span[data-retry]").waitFor();
+  assert.equal(await aliceRow.locator("span").textContent(),"A");
+  await secondPage.locator("#people").click();
+  await secondPage.locator("#people").click();
+  await aliceRow.locator("img").waitFor();
+  await secondPage.locator("#people").click();
   await secondPage.mouse.click(420,340);
   await peer.getByText("描画中").waitFor();
   await alice.screenshot({path:"results/online.png"});
