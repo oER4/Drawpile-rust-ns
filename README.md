@@ -20,7 +20,7 @@ cargo run --release --locked --bin server
 
 クライアントはブラウザで動作し、Windows SDK は不要です。ルームサーバーとビルド用ツールはホスト上で動作します。Windows で MSVC を使ってビルドする場合はホスト側のリンカーと SDK が必要です。旧 Windows クライアントは `6ed5a4c05` に残しています。
 
-NeoShowcase で使う場合は、公開サイトの認証を **Hard** にし、サーバーに `RUSTCANV_AUTH=hard` を設定します。[認証と公開ポートの設定](src/web/README.md#neoshowcase-hard-認証)を確認してください。未設定時はローカル用の匿名モードです。
+NeoShowcase ではアプリ作成時に MariaDB を有効にし、サイトの部員認証を **Hard**、環境変数を `RUSTCANV_AUTH=hard`、`RUSTCANV_STORAGE=mariadb` に設定します。公開ルームの作成・削除を許可する traQ ID は `RUSTCANV_ROOM_ADMINS` で指定します。未指定なら全員が管理不可です。[認証と公開ポートの設定](src/web/README.md#neoshowcase-hard-認証)を確認してください。コンテナを使わず認証方式を省略すると、ローカル用の匿名モードになります。
 
 ## 検証と移植状況
 

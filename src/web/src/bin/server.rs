@@ -6,6 +6,7 @@ fn main() {}
 mod server {
     mod assets;
     mod auth;
+    mod lobby;
     use assets::asset;
     mod history;
     mod snapshots;
@@ -39,7 +40,10 @@ mod server {
     const MAX_FRAME: usize = 16 * 1024;
     const QUEUE_CAPACITY: usize = 256;
 
-    type Rooms = Arc<Mutex<HashMap<String, RoomHandle>>>;
+    struct Rooms {
+        catalog: std::collections::BTreeMap<String, u64>,
+        live: HashMap<String, RoomHandle>,
+    }
     #[derive(Clone)]
     struct RoomHandle {
         state: Arc<Mutex<Room>>,
@@ -59,8 +63,9 @@ mod server {
     }
     #[derive(Clone)]
     struct Server {
-        rooms: Rooms,
-        db: Arc<redb::Database>,
+        rooms: Arc<Mutex<Rooms>>,
+        admins: Arc<Vec<String>>,
+        db: store::Store,
         snapshots: snapshots::Budget,
     }
 
@@ -552,11 +557,12 @@ mod server {
         let db = redb::Database::builder()
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .unwrap();
+        let db = Arc::new(db);
         let log = store::RoomLog {
             name: "blocked".into(),
-            db: Arc::new(db),
+            db: store::Store::Local(db.clone()),
         };
-        let blocker = log.db.begin_write().unwrap();
+        let blocker = db.begin_write().unwrap();
         let room = Room::new();
         let updates = room.updated.subscribe();
         let state = Arc::new(Mutex::new(room));
@@ -699,28 +705,19 @@ mod server {
         headers: HeaderMap,
         ws: WebSocketUpgrade,
     ) -> Response {
-        let origin = headers.get(header::ORIGIN).and_then(|s| s.to_str().ok());
-        let host = headers.get(header::HOST).and_then(|s| s.to_str().ok());
-        if !host.is_some_and(|host| {
-            let local = host
-                .split(':')
-                .next()
-                .is_some_and(|h| matches!(h, "localhost" | "127.0.0.1"));
-            origin == Some(&format!("https://{host}"))
-                || ((member.is_none() || local) && origin == Some(&format!("http://{host}")))
-        }) {
+        if !lobby::same_origin(&headers, member.is_none()) {
             return StatusCode::FORBIDDEN.into_response();
         }
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        if !lobby::valid_name(&name) {
             return StatusCode::BAD_REQUEST.into_response();
         }
         let account = member.map(|member| member.identity(&name));
-        let mut rooms = server.rooms.lock().await;
+        let mut registry = server.rooms.lock().await;
+        let expected = registry.catalog.get(&name).copied();
+        if account.is_some() && expected.is_none() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let rooms = &mut registry.live;
         if rooms.len() >= MAX_ROOMS && !rooms.contains_key(&name) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -741,6 +738,9 @@ mod server {
             let Ok(Ok(loaded)) = tokio::task::spawn_blocking(move || reader.load()).await else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
+            if expected.is_some_and(|epoch| epoch != loaded.epoch) {
+                return StatusCode::CONFLICT.into_response();
+            }
             let room = RoomHandle::start(loaded, log, server.snapshots);
             rooms.insert(name, room.clone());
             room
@@ -930,6 +930,16 @@ mod server {
         let path = setting("DB")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| root.join("data/rooms.redb"));
+        let db = store::open(&path, hard)?;
+        if matches!(db, store::Store::Maria(_)) {
+            eprintln!("Room storage: MariaDB");
+        }
+        let catalog = if hard {
+            db.catalog()?
+        } else {
+            Default::default()
+        };
+        let admins = lobby::admins()?;
         let app = Router::new()
             .route("/", index)
             .route("/brush.js", asset(&dist, "brush.js", "text/javascript")?)
@@ -950,9 +960,14 @@ mod server {
                 asset(&dist, "rustcanv_bg.wasm", "application/wasm")?,
             )
             .route("/ws/{room}", get(upgrade))
+            .merge(if hard { lobby::routes() } else { Router::new() })
             .with_state(Server {
-                rooms: Rooms::default(),
-                db: store::open(&path)?,
+                rooms: Arc::new(Mutex::new(Rooms {
+                    catalog,
+                    live: HashMap::new(),
+                })),
+                admins: Arc::new(admins),
+                db,
                 snapshots: snapshots::Budget {
                     workers: Arc::new(Semaphore::new(2)),
                     memory: Arc::new(Semaphore::new(128)),

@@ -18,24 +18,35 @@ Renderer の既定設定では共同描画に WebGL2、単独描画に Automatic
 
 ## NeoShowcase Hard 認証
 
-Runtime アプリとしてリポジトリ直下をコンテキストにし、`main` の `Dockerfile` でビルドします。コンテナには下記の環境変数が設定済みです。永続保存には UID 10001 が書き込める `/data` が必要です。永続領域がない環境ではコンテナの再作成で部屋の内容が消えるため、作品は DPR としてダウンロードしてください。
+Runtime アプリとしてリポジトリ直下をコンテキストにし、`main` の `Dockerfile` でビルドします。[NeoShowcase](https://wiki.trap.jp/services/NeoShowcase) ではアプリ作成時に **Use Database → Yes → MariaDB** を選びます。環境変数に `RUSTCANV_STORAGE=mariadb` を設定してください。接続情報は NeoShowcase が発行する `NS_MARIADB_HOSTNAME`、`NS_MARIADB_PORT`、`NS_MARIADB_DATABASE`、`NS_MARIADB_USER`、`NS_MARIADB_PASSWORD` を使用します。認証情報はリポジトリに保存しないでください。
+
+MariaDB モードでは起動時に InnoDB の `rc_rooms`、`rc_log` を作成します。接続や初期化に失敗した場合は起動を中止します。同じアプリを再デプロイすると空のルームを含む一覧を復元し、最初の入室時に各履歴を読み込みます。アプリ自体の削除は DB の削除につながるため、必要な作品は DPR でも保存してください。既存の redb からの自動移行はありません。
 
 1. NeoShowcase の Website で専用ホストのルートをこのサーバーに向け、認証を **Hard** にします。`/`、JS・WASM、`/ws/` すべてを同じ HTTPS ホストと認証設定で配信してください。
 2. [NeoShowcase の設定](https://github.com/traPtitech/NeoShowcase/blob/afa105ef0f74005b1d41382e65ceca9e19b06a82/charts/neoshowcase/values.yaml)に合わせ、プロキシが外部からの `X-Forwarded-User` を除去し、認証した traQ ID で上書きする構成にします。WebSocket の接続時も元の Host と Origin を維持します。**サーバーのポートを直接公開しないでください。** 直接接続できると認証ヘッダーを偽装できます。
-3. サーバーと同じ版の `dist/` を配置します。下記は内部ポート 8080 と永続ボリューム `/data` を使う場合の環境変数です。redb は単一インスタンスで運用します。
+3. サーバーと同じ版の `dist/` を配置します。以下は NeoShowcase 向けの設定例です。ルームのメモリ内状態を共有するため、サーバーは単一インスタンスで運用します。
 
 ```dotenv
 RUSTCANV_AUTH=hard
 RUSTCANV_ADDR=0.0.0.0:8080
-RUSTCANV_DB=/data/rooms.redb
+RUSTCANV_STORAGE=mariadb
+RUSTCANV_ROOM_ADMINS=
 ```
 
 Hard モードは認証ヘッダーが欠落・重複・不正な場合に HTTP 401 を返します。未認証時のログイン誘導は NeoShowcase が担当します。起動画面とツールバーに自分の traQ ID と[公開アイコン](https://apis.trap.jp/)を表示します。アイコンを取得できない場合は頭文字を使います。
 
-- ルームの URL を知っている認証済みメンバーが参加できます。ルーム別の招待者リストはありません。同じ traQ ID で入り直すと、別のブラウザでも元のレイヤーを編集できます。匿名ルームと Hard ルームは同名でも別の履歴を使います。
+- Hard モードで認証済みの部員は起動画面で公開ルームと接続人数を確認し、一覧や招待 URL から参加できます。空室も表示します。URL の直接指定で新規作成はできません。同じ traQ ID で入り直すと、別のブラウザでも元のレイヤーを編集できます。匿名ルームと Hard ルームは同名でも別の履歴を使います。
 - 同じ ID とルームの組み合わせは同時に1接続です。別のタブや端末から接続すると、先の接続が閉じるまで自動で再試行します。端末を切り替える前に編集の同期を終えてください。
 - 認証を確認するのはページ取得時と WebSocket 接続時です。アカウントを切り替える前に開いているタブを閉じてください。再接続時に ID が変わると同期を停止します。未送信の編集がある場合は再読み込み前に手元に保存してください。
 - `RUSTCANV_AUTH=local` なら匿名モードで、認証ヘッダーを無視します。認証設定がなければ匿名モードで起動します。`hard`、`local` 以外の値では起動に失敗します。
+
+### ルーム管理
+
+NeoShowcase の Settings → Environment Variables で `RUSTCANV_ROOM_ADMINS` に traQ ID を `alice,bob` のように @ なし、カンマ区切りで設定し、再起動後に画面を再読み込みします。大文字小文字を区別します。空欄・未設定ならアプリ所有者を含め、誰にも作成・削除を許可しません。管理者に他人のレイヤーの編集権限は付与されません。
+
+管理者は一覧から半角英数字と `-`、`_` の 1〜64 文字で作成できます。上限は 128 室です。削除は接続中・保存中にはできません。確認後、作品と履歴をまとめて消去します。同名で作り直した場合、以前の一覧画面からの削除要求は拒否します。
+
+ローカル環境の既定値は `RUSTCANV_STORAGE=redb` です。コンテナでは UID 10001 が書き込める永続ボリュームを `/data` にマウントしてください。匿名モードでのローカル開発は従来どおり URL からルームを自動作成できます。管理 API は Hard 限定です。
 
 ### 旧版からの更新
 

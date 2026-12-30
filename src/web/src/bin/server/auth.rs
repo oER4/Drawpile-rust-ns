@@ -16,19 +16,15 @@ pub(super) fn hard_enabled() -> io::Result<bool> {
 }
 
 #[derive(Clone)]
-pub(super) struct Member(String);
+pub(super) struct Member(pub(super) String);
 
 impl Member {
     fn read(headers: &HeaderMap) -> Option<Self> {
         let mut values = headers.get_all("x-forwarded-user").iter();
         let name = values.next()?.to_str().ok()?;
         // This value is also inserted into a quoted HTML attribute.
-        (values.next().is_none()
-            && (1..=32).contains(&name.len())
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
-        .then(|| Self(name.to_owned()))
+        (values.next().is_none() && super::lobby::valid_name(name) && name.len() <= 32)
+            .then(|| Self(name.to_owned()))
     }
 
     pub(super) fn identity(&self, room: &str) -> (String, u64) {

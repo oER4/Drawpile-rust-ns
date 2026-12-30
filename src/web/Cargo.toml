@@ -26,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "webp"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 redb = "5.0.1"
+mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust"] }
 sha2 = "0.11.3"
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }

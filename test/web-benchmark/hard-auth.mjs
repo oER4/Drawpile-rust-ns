@@ -12,10 +12,11 @@ const cwd = fileURLToPath(new URL("../../src/web/", import.meta.url));
 mkdirSync("results", { recursive: true });
 const database = resolve(mkdtempSync("results/auth-"), "test.redb");
 let server, backend, browser, member;
-async function start(mode) {
+async function start(mode, admins = "") {
   server = spawn(process.env.RUSTCANV_SERVER || "target/native/debug/server", [], {
     cwd, windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
-    env: { ...process.env, RUSTCANV_AUTH: mode, RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: database },
+    env: { ...process.env, RUSTCANV_AUTH: mode, RUSTCANV_ROOM_ADMINS: admins,
+      RUSTCANV_STORAGE: mode === "local" ? "redb" : process.env.RUSTCANV_STORAGE || "redb", RUSTCANV_ADDR: "127.0.0.1:0", RUSTCANV_DB: database },
   });
   const [line] = await once(server.stdout, "data", { signal: AbortSignal.timeout(10000) });
   backend = line.toString().trim();
@@ -32,6 +33,7 @@ async function stop() {
 // overwrite the header on the server side only, never on icon requests.
 function forward(req) {
   return request(backend + req.url, {
+    method: req.method,
     headers: { ...req.headers, "x-forwarded-user": member },
   });
 }
@@ -133,8 +135,34 @@ async function probe(page, hello, editAs) {
   }), { hello, editAs });
 }
 
+const catalog = (user = "Alice_1") => fetch(backend + "/api/rooms", {
+  headers: { "X-Forwarded-User": user }
+}).then(r => r.json());
+const change = async (user, name, generation, origin = backend) => (await fetch(backend + "/api/rooms/" + name, {
+  method: generation ? "DELETE" : "PUT",
+  headers: { "X-Forwarded-User": user, Origin: origin, ...(generation && { "If-Match": '"' + generation + '"' }) }
+})).status;
+
 try {
   await start("hard");
+  assert.equal((await fetch(backend + "/api/rooms")).status, 401);
+  assert.deepEqual(await catalog(), {canManage:false,rooms:[]});
+  assert.equal(await change("Alice_1","test"),403);
+  await denied({"X-Forwarded-User":"Alice_1"},404);
+  await stop();
+  const admins = "Other, Alice_1";
+  await start("hard", admins);
+  assert.equal((await catalog("Other")).canManage,true);
+  assert.equal(await change("alice_1","test"),403);
+  assert.equal(await change("Bob","test"),403);
+  assert.equal(await change("Alice_1","test",null,"https://other.invalid"),403);
+  assert.equal(await change("Alice_1","bad.name"),400);
+  assert.equal(await change("Alice_1","test"),201);
+  assert.equal(await change("Alice_1","test"),409);
+  assert.equal(await change("Other","test2"),201);
+  const generation = (await catalog()).rooms[0].generation;
+  assert.equal(await change("Bob","test",generation),403);
+  assert.equal(await change("Alice_1","test","stale"),412);
   for (const path of ["/?user=Alice", "/rustcanv.js", "/rustcanv_bg.wasm", "/history.js", "/brush.js", "/export-worker.js"]) {
     assert.equal((await fetch(backend + path)).status, 401);
   }
@@ -146,11 +174,21 @@ try {
   const url = "http://127.0.0.1:" + proxy.address().port;
   browser = await chromium.launch({ channel: "chrome" });
   const alice = await pageFor("Alice_1", url);
+  await alice.waitForSelector("#lobby form");
+  await alice.locator("#lobby input").fill("sketch-3");
+  await alice.locator("#lobby form button").click();
+  const row = alice.locator("#lobby li").filter({hasText:"sketch-3"});
+  await row.waitFor();
+  alice.once("dialog", dialog => dialog.accept());
+  await row.locator(".delete").click();
+  await row.waitFor({state:"detached"});
   const ws = alice.waitForEvent("websocket");
   const identity = ws.then(socket => socket.waitForEvent("framereceived")).then(frame => frame.payload.split(":"));
   await alice.locator("#startup button").first().click();
   const [owner, base] = await identity;
   assert.equal(owner, base);
+  assert.equal((await catalog("Bob")).rooms[0].online,1);
+  assert.equal(await change("Alice_1","test",generation),409);
   await alice.waitForSelector("body[data-ready]:not([data-catching-up])");
   assert.equal(await alice.evaluate(() => sessionStorage.getItem("rustcanv-member:test")), null);
   assert.equal((await probe(alice, "traq:Alice_1")).code, 4009);
@@ -165,6 +203,9 @@ try {
   await alice.close();
 
   const bob = await pageFor("Bob", url);
+  await bob.waitForSelector("#lobby li");
+  assert.equal(await bob.isVisible("#lobby form"),false);
+  assert.equal(await bob.locator("#lobby .delete").count(),0);
   assert.equal((await probe(bob, "traq:Alice_1")).code, 4001);
   assert.equal((await probe(bob, "a".repeat(64))).code, 4001);
   const other = await probe(bob, "traq:Bob", "self");
@@ -175,6 +216,8 @@ try {
   await bob.close();
   await stop();
   await start("hard");
+  assert.deepEqual((await catalog()).rooms.map(r=>r.name),["test","test2"]);
+  assert.equal(await change("Alice_1","test",generation),403);
   const again = await pageFor("Alice_1", url);
   const resumed = await probe(again, "traq:Alice_1", "self");
   assert.equal(resumed.identity[0], owner);
@@ -183,6 +226,20 @@ try {
   assert.equal(resumed.echoedId, String(BigInt(resumed.identity[2]) + 1n));
   await again.close();
   await stop();
+  await start("hard", admins);
+  const second = (await catalog()).rooms[1].generation;
+  assert.equal(await change("Other","test",generation),204);
+  await denied({"X-Forwarded-User":"Alice_1"},404);
+  assert.equal(await change("Other","test"),201);
+  assert.equal(await change("Other","test",generation),412);
+  await stop();
+  await start("hard", admins);
+  const fresh = (await catalog()).rooms[0].generation;
+  assert.notEqual(fresh, generation);
+  assert.equal(await change("Other","test",fresh),204);
+  assert.equal(await change("Other","test2",second),204);
+  assert.deepEqual((await catalog()).rooms,[]);
+  await stop();
   await start("local");
   const local = await browser.newPage();
   await local.goto(url);
@@ -190,7 +247,7 @@ try {
   const anon = await probe(local, "a".repeat(64));
   assert.notEqual(anon.identity[1], owner);
   assert.equal(anon.identity[2], "0");
-  console.log("Hard auth, avatar, WS binding, layer ownership, restart and local isolation passed");
+  console.log("Room catalog, permissions, create/delete, hard auth, avatar, WS binding, layer ownership, restart and local isolation passed");
 } finally {
   await browser?.close();
   proxy.close();

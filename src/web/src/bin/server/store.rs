@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod maria;
 use super::{Published, Room};
 use lz4_flex::block;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -82,7 +83,84 @@ fn decode_record(value: &[u8]) -> io::Result<Batch> {
     Ok(serde_json::from_slice(value)?)
 }
 
-pub fn open(path: &Path) -> io::Result<Arc<Database>> {
+#[derive(Clone)]
+pub enum Store {
+    Local(Arc<Database>),
+    Maria(mysql::Pool),
+}
+
+impl Store {
+    pub fn catalog(&self) -> io::Result<std::collections::BTreeMap<String, u64>> {
+        let rows = match self {
+            Self::Maria(pool) => maria::list(pool)?,
+            Self::Local(db) => {
+                let read = db.begin_read().map_err(io::Error::other)?;
+                let table = read.open_table(LOG).map_err(io::Error::other)?;
+                let mut rows = Vec::new();
+                // Seek directly to the next metadata row, skipping large logs.
+                let mut next = "hard:".to_owned();
+                loop {
+                    let mut iter = table
+                        .range((next.as_str(), 0)..("hard;", 0))
+                        .map_err(io::Error::other)?;
+                    let Some(item) = iter.next() else { break };
+                    let (k, v) = item.map_err(io::Error::other)?;
+                    let (name, seq) = k.value();
+                    if seq != 0 {
+                        return Err(io::Error::other("missing room metadata"));
+                    }
+                    let (epoch, _): (u64, u64) = serde_json::from_slice(v.value())?;
+                    rows.push((name.to_owned(), epoch));
+                    drop(iter);
+                    next = format!("{name}\0");
+                }
+                rows
+            }
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|(key, epoch)| Some((key.strip_prefix("hard:")?.to_owned(), epoch)))
+            .collect())
+    }
+
+    pub fn change(&self, room: &str, epoch: u64, create: bool) -> io::Result<()> {
+        let key = format!("hard:{room}");
+        let name = key.as_str();
+        let db = match self {
+            Self::Maria(pool) => return maria::change(pool, name, epoch, create),
+            Self::Local(db) => db,
+        };
+        let write = db.begin_write().map_err(io::Error::other)?;
+        {
+            let mut table = write.open_table(LOG).map_err(io::Error::other)?;
+            if create {
+                if table
+                    .insert((name, 0), serde_json::to_vec(&(epoch, 0u64))?.as_slice())
+                    .map_err(io::Error::other)?
+                    .is_some()
+                {
+                    return Err(io::Error::other("room exists"));
+                }
+            } else {
+                table
+                    .retain_in((name, 0)..=(name, u64::MAX), |_, _| false)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        write.commit().map_err(io::Error::other)
+    }
+}
+
+pub fn open(path: &Path, hard: bool) -> io::Result<Store> {
+    match std::env::var("RUSTCANV_STORAGE").as_deref() {
+        Ok("mariadb") if hard => return maria::open().map(Store::Maria),
+        Err(std::env::VarError::NotPresent) | Ok("redb") => {}
+        _ => {
+            return Err(io::Error::other(
+                "expected redb or mariadb with hard authentication",
+            ));
+        }
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -95,7 +173,7 @@ pub fn open(path: &Path) -> io::Result<Arc<Database>> {
     let write = db.begin_write().map_err(io::Error::other)?;
     write.open_table(LOG).map_err(io::Error::other)?;
     write.commit().map_err(io::Error::other)?;
-    Ok(Arc::new(db))
+    Ok(Store::Local(Arc::new(db)))
 }
 
 #[test]
@@ -117,7 +195,7 @@ fn legacy_json_and_binary_records_preserve_the_same_stroke() {
 #[derive(Clone)]
 pub struct RoomLog {
     pub name: String,
-    pub db: Arc<Database>,
+    pub db: Store,
 }
 
 #[cfg(test)]
@@ -178,13 +256,16 @@ mod tests {
     fn mixed_log_keeps_indexes_across_frames_and_restart() {
         let log = RoomLog {
             name: "mixed".into(),
-            db: Arc::new(
+            db: Store::Local(Arc::new(
                 Database::builder()
                     .create_with_backend(redb::backends::InMemoryBackend::new())
                     .unwrap(),
-            ),
+            )),
         };
-        let write = log.db.begin_write().unwrap();
+        let Store::Local(db) = &log.db else {
+            unreachable!()
+        };
+        let write = db.begin_write().unwrap();
         {
             let mut table = write.open_table(LOG).unwrap();
             table.insert(("mixed", 0), b"[42,7]".as_slice()).unwrap();
@@ -200,7 +281,7 @@ mod tests {
         assert_eq!(log.save(42, 7, 1, &edits[..1]).unwrap().records, 1);
         assert_eq!(log.save(42, 7, 2, &edits[1..66]).unwrap().records, 3);
         {
-            let read = log.db.begin_read().unwrap();
+            let read = db.begin_read().unwrap();
             let table = read.open_table(LOG).unwrap();
             for (key, tag) in [(2, BINARY), (3, LZ4_FRAME), (35, LZ4_FRAME), (67, FRAME)] {
                 assert_eq!(table.get(("mixed", key)).unwrap().unwrap().value()[0], tag);
@@ -255,7 +336,11 @@ mod tests {
 impl RoomLog {
     pub fn load(&self) -> io::Result<Room> {
         let mut room = Room::new();
-        let read = self.db.begin_read().map_err(io::Error::other)?;
+        let db = match &self.db {
+            Store::Maria(pool) => return maria::load(pool, &self.name),
+            Store::Local(db) => db,
+        };
+        let read = db.begin_read().map_err(io::Error::other)?;
         let table = read.open_table(LOG).map_err(io::Error::other)?;
         let name = self.name.as_str();
         for item in table
@@ -299,41 +384,59 @@ impl RoomLog {
         } else {
             batches.len()
         };
-        let write = self.db.begin_write().map_err(io::Error::other)?;
-        let opened = super::profile_ack().then(std::time::Instant::now);
-        {
-            let mut table = write.open_table(LOG).map_err(io::Error::other)?;
-            let name = self.name.as_str();
-            if offset == 0 {
-                table
-                    .insert(
-                        (name, 0),
-                        serde_json::to_vec(&(epoch, base_owner))?.as_slice(),
-                    )
-                    .map_err(io::Error::other)?;
-            }
-            // Reuse the exact broadcast bytes. Single edits and oversize
-            // groups retain the old binary representation.
-            for i in 0..records {
-                let (index, tag, data) = if grouped {
-                    let (tag, bytes) = match packed[i].as_deref() {
-                        Some(bytes) => (LZ4_FRAME, bytes),
-                        None => (FRAME, published.frames[i].as_ref()),
-                    };
-                    (i * wire::SYNC_LIMIT, tag, bytes)
-                } else {
-                    (i, BINARY, batches[i].as_slice())
+        let entries = (0..records).map(|i| {
+            let (index, tag, data) = if grouped {
+                let (tag, bytes) = match packed[i].as_deref() {
+                    Some(bytes) => (LZ4_FRAME, bytes),
+                    None => (FRAME, published.frames[i].as_ref()),
                 };
-                let mut slot = table
-                    .insert_reserve((name, (offset + index + 1) as u64), 1 + data.len())
-                    .map_err(io::Error::other)?;
-                let bytes = slot.as_mut();
-                bytes[0] = tag;
-                bytes[1..].copy_from_slice(data);
+                (i * wire::SYNC_LIMIT, tag, bytes)
+            } else {
+                (i, BINARY, batches[i].as_slice())
+            };
+            ((offset + index + 1) as u64, tag, data)
+        });
+        let opened = super::profile_ack().then(std::time::Instant::now);
+        let commit;
+        match &self.db {
+            Store::Maria(pool) => {
+                commit = std::time::Instant::now();
+                maria::save(
+                    pool,
+                    &self.name,
+                    epoch,
+                    base_owner,
+                    offset,
+                    published.end,
+                    entries,
+                )?;
+            }
+            Store::Local(db) => {
+                let write = db.begin_write().map_err(io::Error::other)?;
+                {
+                    let mut table = write.open_table(LOG).map_err(io::Error::other)?;
+                    let name = self.name.as_str();
+                    if offset == 0 {
+                        table
+                            .insert(
+                                (name, 0),
+                                serde_json::to_vec(&(epoch, base_owner))?.as_slice(),
+                            )
+                            .map_err(io::Error::other)?;
+                    }
+                    for (seq, tag, data) in entries {
+                        let mut slot = table
+                            .insert_reserve((name, seq), 1 + data.len())
+                            .map_err(io::Error::other)?;
+                        let bytes = slot.as_mut();
+                        bytes[0] = tag;
+                        bytes[1..].copy_from_slice(data);
+                    }
+                }
+                commit = std::time::Instant::now();
+                write.commit().map_err(io::Error::other)?;
             }
         }
-        let commit = std::time::Instant::now();
-        write.commit().map_err(io::Error::other)?;
         Ok(Saved {
             published,
             commit,

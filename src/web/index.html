@@ -9,6 +9,27 @@
     html, body { margin: 0; height: 100%; background: #25282d; color: white; }
     #startup { height: 100%; display: grid; place-content: center; gap: 12px; font: 16px system-ui; }
     button { font: inherit; padding: 12px 32px; border: 0; border-radius: 6px; cursor: pointer; }
+    #startup:not(.loading) { box-sizing: border-box; min-height: 100%; height: auto; padding: 58px 16px 28px; grid-template-columns: minmax(0, 500px); }
+    #startup button { background: #3f72c7; color: white; font-weight: 600; }
+    #startup button:disabled { opacity: .5; cursor: default; }
+    #startup button:enabled:hover { filter: brightness(1.14); }
+    #startup .subtle { background: #363c46; color: #e1e9f6; }
+    #lobby { border: 1px solid #424956; border-radius: 12px; background: #1e2126; overflow: hidden; }
+    #lobby :is(header, li, form) { display: flex; align-items: center; gap: 9px; padding: 13px 16px; }
+    #lobby header { background: #292e36; }
+    #lobby h2 { font-size: 16px; margin: 0 auto 0 0; }
+    #lobby ul { margin: 0; padding: 0; max-height: 40vh; overflow: auto; }
+    #lobby li, #lobby form { border-top: 1px solid #383f4a; }
+    #lobby form[hidden] { display: none; }
+    #lobby :is(input,strong) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    #lobby input { font: inherit; background: #171a20; border-radius: 5px; border: 1px solid #535e70; padding: 7px; color: white; }
+    #lobby button { padding: 7px 11px; font-size: 14px; }
+    #lobby .delete { color: #ffadb0; background: transparent; }
+    #lobby span, #lobby p { color: #adbbd0; font-size: 13px; }
+    #lobby span.active { color: #65e0bd; }
+    #lobby p { margin: 14px 16px; }
+    #lobby p:empty { display: none; }
+    #lobby #room-error { color: #ffb9a2; }
     #new-room { background: #465568; color: white; }
     #startup.loading { position: fixed; inset: 0; z-index: 1; pointer-events: none; background: #25282d; }
     #startup.loading::before { content: ""; width: 24px; height: 24px; margin: auto; border: 3px solid #465568; border-top-color: white; border-radius: 50%; animation: spin 800ms linear infinite; }
@@ -38,6 +59,16 @@
   <div id="graphics-error" hidden role="alert">Could not open the drawing surface. <a>Choose another renderer</a></div>
   <div id="startup">
     <button>Start</button><button id="new-room">New room</button>
+    <section id="lobby" hidden>
+      <header><h2>公開ルーム</h2><button class="subtle" id="refresh">更新</button></header>
+      <p id="room-status" role="status">読み込み中…</p>
+      <ul></ul>
+      <form hidden>
+        <input required maxlength="64" pattern="[A-Za-z0-9_\-]+" aria-label="ルーム名" placeholder="ルーム名（英数字、_、-）">
+        <button>作成</button>
+      </form>
+      <p id="room-error" role="alert"></p>
+    </section>
     <label>Renderer
       <select id="renderer">
         <option value="room">WebGL2 for shared rooms</option>
@@ -129,6 +160,92 @@
       return { api, wasm: await api.default({ module_or_path: response }) };
     }
     let prepared;
+    if (member) {
+      newRoom.remove();
+      startButton.disabled = url.searchParams.has("room");
+      const lobby = document.querySelector("#lobby");
+      lobby.hidden = false;
+      const list = lobby.querySelector("ul");
+      const form = lobby.querySelector("form");
+      const input = form.querySelector("input");
+      const refresh = lobby.querySelector("#refresh");
+      const status = lobby.querySelector("#room-status");
+      const error = lobby.querySelector("#room-error");
+      let busy = false;
+      async function update(name, generation) {
+        if (busy || !startup.contains(lobby)) return;
+        if (generation && !confirm("「" + name + "」の作品と編集履歴を削除します。元に戻せません。削除しますか？")) return;
+        busy = true;
+        refresh.disabled = true;
+        error.textContent = "";
+        try {
+          if (name) {
+            const response = await fetch("/api/rooms/" + encodeURIComponent(name), {
+              method: generation ? "DELETE" : "PUT",
+              headers: generation ? {"If-Match": '"' + generation + '"'} : {},
+              redirect: "error"
+            });
+            if (response.ok) input.value = "";
+            else error.textContent = ({
+              403: "ルームを管理する権限がありません。",
+              409: generation ? "参加者が退出し、保存が完了してから削除できます。" : "同名のルームがあるか、ルーム数が上限に達しました。",
+              404: "このルームは削除されています。",
+              412: "ルームが作り直されています。一覧を確認してください。"
+            })[response.status] || "操作に失敗しました。一覧を更新してください。";
+          }
+          const response = await fetch("/api/rooms", {cache:"no-store", redirect:"error"});
+          if (!response.ok) throw Error();
+          const {rooms, canManage} = await response.json();
+          form.hidden = !canManage;
+          const target = url.searchParams.get("room");
+          const missing = target !== null && !rooms.some(r => r.name === target);
+          startButton.disabled = missing;
+          status.textContent = missing ? "指定されたルームは公開されていません。" :
+            rooms.length ? "" : "公開中のルームはありません。";
+          list.replaceChildren();
+          for (const room of rooms) {
+            const item = document.createElement("li");
+            const title = document.createElement("strong");
+            title.textContent = room.name;
+            const count = document.createElement("span");
+            count.textContent = room.online + "人";
+            if (room.online) count.className = "active";
+            const join = document.createElement("button");
+            join.textContent = "参加";
+            join.onclick = () => {
+              url.searchParams.set("room", room.name);
+              startButton.disabled = false;
+              startButton.click();
+            };
+            item.append(title, count, join);
+            if (canManage) {
+              const remove = document.createElement("button");
+              remove.className = "delete";
+              remove.textContent = "削除";
+              remove.disabled = room.online > 0;
+              remove.onclick = () => update(room.name, room.generation);
+              item.append(remove);
+            }
+            list.append(item);
+          }
+        } catch {
+          error.textContent = "サーバーに接続できません。再読み込みしてください。";
+          status.textContent = "";
+        } finally {
+          busy = false;
+          refresh.disabled = false;
+        }
+      }
+      form.onsubmit = e => { e.preventDefault(); update(input.value); };
+      refresh.onclick = () => update();
+      update();
+      const poll = setInterval(() => {
+        if (!startup.contains(lobby)) clearInterval(poll);
+        else if (!document.hidden && !lobby.contains(document.activeElement)) update();
+      }, 15000);
+    } else {
+      document.querySelector("#lobby").remove();
+    }
     if (url.searchParams.has("room")) {
       startButton.textContent = "Join room";
       newRoom.remove();
