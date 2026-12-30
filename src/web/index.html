@@ -157,6 +157,10 @@
       try {
         const { api, wasm } = (await prepared) ?? await loadRuntime();
         const { start, history_buffer_bytes, history_allocated_bytes } = api;
+        window.rustcanvDynamics = async (...args) => {
+          const { editDynamics } = await import("./brush.js");
+          return editDynamics(api.pressure_preview, ...args);
+        };
         performance.mark("rustcanv-runtime-ready");
         window.benchmarkMemory = wasm.memory;
         window.benchmarkHistoryBytes = history_buffer_bytes;

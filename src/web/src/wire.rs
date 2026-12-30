@@ -40,16 +40,20 @@ pub fn encode_batch(batch: &Batch) -> Vec<u8> {
         return data;
     }
     if let Some(Command::LayerPoint(layer, brush, _)) = points.first()
-        && points.iter().all(|cmd| matches!(cmd, Command::LayerPoint(id, b, _)
-            if id == layer && b.color == brush.color && b.diameter == brush.diameter && b.erase == brush.erase))
+        && points.iter().all(|cmd| {
+            matches!(cmd, Command::LayerPoint(id, b, _)
+            if id == layer && b == brush)
+        })
     {
         data.push(end | points.len() as u8);
         data.extend(layer.to_le_bytes());
         data.extend(brush.diameter.to_le_bytes());
         data.extend(brush.color);
-        data.push(brush.erase as u8);
+        data.push(brush.flags());
         for cmd in points {
-            let Command::LayerPoint(_, _, sample) = cmd else { unreachable!() };
+            let Command::LayerPoint(_, _, sample) = cmd else {
+                unreachable!()
+            };
             data.extend(sample.x.to_le_bytes());
             data.extend(sample.y.to_le_bytes());
             data.extend(sample.pressure.to_le_bytes());
@@ -83,15 +87,11 @@ pub fn decode_batch(mut data: &[u8]) -> Option<Batch> {
         let mut commands = Vec::with_capacity(count + usize::from(end));
         if count > 0 {
             let layer = u64::from_le_bytes(take(&mut data)?);
-            let brush = Brush {
-                diameter: f32::from_le_bytes(take(&mut data)?),
-                color: take(&mut data)?,
-                erase: match take(&mut data)? {
-                    [0] => false,
-                    [1] => true,
-                    _ => return None,
-                },
-            };
+            let brush = Brush::from_flags(
+                f32::from_le_bytes(take(&mut data)?),
+                take(&mut data)?,
+                take::<1>(&mut data)?[0],
+            )?;
             for _ in 0..count {
                 commands.push(Command::LayerPoint(
                     layer,
@@ -284,6 +284,8 @@ mod tests {
             u64::MAX,
             Brush {
                 erase: true,
+                minimum: 38,
+                fixed_opacity: true,
                 ..Brush::default()
             },
             Sample {

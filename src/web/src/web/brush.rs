@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Board, PointerEvent, button};
-use crate::stabilizer::Mode;
+use crate::stabilizer::{Mode, Response};
 use gpui::{Bounds, Context, Div, Pixels, div, prelude::*, px, rgb, rgba};
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -8,11 +8,49 @@ use wasm_bindgen::{JsCast, prelude::*};
 // Read the underlying PointerEvent values before scaling to the canvas.
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = rustcanvDynamics)]
+    fn edit_pressure(json: &str, diameter: f32, erase: bool) -> js_sys::Promise;
     type Contact;
     #[wasm_bindgen(method, getter, structural, js_name = clientX)]
     fn x(this: &Contact) -> f32;
     #[wasm_bindgen(method, getter, structural, js_name = clientY)]
     fn y(this: &Contact) -> f32;
+}
+
+const STORAGE: &str = "rustcanv-brush-response-v1";
+
+// The editor uses the same transfer function and tip dimensions as the engine.
+#[wasm_bindgen]
+pub fn pressure_preview(json: &str, diameter: f32) -> Vec<f32> {
+    let Some(response) = serde_json::from_str::<Response>(json)
+        .ok()
+        .filter(|p| p.valid())
+    else {
+        return vec![];
+    };
+    let mut brush = crate::drawing::Brush {
+        diameter,
+        ..Default::default()
+    };
+    response.apply(&mut brush);
+    (0..=100)
+        .flat_map(|i| {
+            let pressure = response.map(i as f32 / 100.);
+            let width = brush.tip_size(crate::drawing::Sample {
+                x: 0.,
+                y: 0.,
+                pressure,
+            });
+            [
+                width,
+                if i > 0 && brush.fixed_opacity {
+                    1.
+                } else {
+                    pressure
+                },
+            ]
+        })
+        .collect()
 }
 
 pub(super) fn position(event: &PointerEvent) -> (f32, f32) {
@@ -21,6 +59,50 @@ pub(super) fn position(event: &PointerEvent) -> (f32, f32) {
 }
 
 impl Board {
+    pub(super) fn load_pressure(&mut self) {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(STORAGE).ok().flatten())
+            && let Ok(profiles) = serde_json::from_str::<[Response; 2]>(&raw)
+            && profiles.iter().all(|p| p.valid())
+        {
+            self.responses = profiles;
+        }
+    }
+
+    pub(super) fn show_pressure(&mut self, cx: &mut Context<Self>) {
+        if self.pointer.is_some() || self.editing_pressure {
+            return;
+        }
+        let erase = self.brush.erase;
+        let json = serde_json::to_string(&self.responses[erase as usize]).unwrap();
+        self.editing_pressure = true;
+        let edit =
+            wasm_bindgen_futures::JsFuture::from(edit_pressure(&json, self.brush.diameter, erase));
+        cx.spawn(async move |board, app| {
+            let result = edit
+                .await
+                .ok()
+                .and_then(|v| v.as_string())
+                .and_then(|s| serde_json::from_str::<Response>(&s).ok())
+                .filter(|p| p.valid());
+            let _ = board.update(app, |board, cx| {
+                board.editing_pressure = false;
+                if let Some(profile) = result {
+                    board.responses[erase as usize] = profile;
+                    board.pen.settings.pressure = true;
+                    if let Some(store) =
+                        web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+                    {
+                        let _ = store
+                            .set_item(STORAGE, &serde_json::to_string(&board.responses).unwrap());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
     // The operating system cursor follows the raw input. Mark the actual
     // filtered tip separately, without writing an overlay to any layer.
     pub(super) fn pen_tip(&self, bounds: Bounds<Pixels>) -> Option<Div> {
@@ -111,6 +193,11 @@ impl Board {
                 b.pen.settings.pressure = !b.pen.settings.pressure;
                 cx.notify();
             })),
+        );
+        let customized = self.responses[self.brush.erase as usize] != Response::default();
+        controls = controls.child(
+            button("Dynamics…  D", customized && settings.pressure)
+                .on_click(cx.listener(|b, _, _, cx| b.show_pressure(cx))),
         );
         div().flex_none().child(controls)
     }

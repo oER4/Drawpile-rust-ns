@@ -5,6 +5,53 @@ use crate::drawing::{Brush, Sample};
 
 const MAX_WINDOW: usize = 16;
 
+// The three output levels correspond to 25%, 50% and 75% input pressure.
+// Apply this transfer function once before smoothing, never on replay.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Response {
+    pub curve: [u8; 3],
+    pub minimum: u8,
+    pub size: bool,
+    pub opacity: bool,
+}
+
+impl Default for Response {
+    fn default() -> Self {
+        Self {
+            curve: [25, 50, 75],
+            minimum: 0,
+            size: true,
+            opacity: true,
+        }
+    }
+}
+
+impl Response {
+    pub fn valid(self) -> bool {
+        self.minimum <= 100
+            && self.minimum.is_multiple_of(2)
+            && self.curve.is_sorted()
+            && self.curve[0] > 0
+            && self.curve[2] <= 100
+    }
+
+    pub fn map(self, pressure: f32) -> f32 {
+        let p = pressure.clamp(0., 1.);
+        if self.curve == [25, 50, 75] {
+            return p;
+        }
+        let [a, b, c] = self.curve;
+        let levels = [0, a, b, c, 100];
+        let i = ((p * 4.) as usize).min(3);
+        (levels[i] as f32 + (p * 4. - i as f32) * (levels[i + 1] - levels[i]) as f32) / 100.
+    }
+
+    pub fn apply(self, brush: &mut Brush) {
+        brush.minimum = if self.size { self.minimum } else { 100 };
+        brush.fixed_opacity = !self.opacity;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum Mode {
     #[default]
@@ -21,6 +68,7 @@ pub(crate) struct Settings {
     pub adaptive: bool,
     pub finish: bool,
     pub pressure: bool,
+    pub response: Response,
 }
 
 impl Default for Settings {
@@ -32,6 +80,7 @@ impl Default for Settings {
             adaptive: false,
             finish: true,
             pressure: true,
+            response: Response::default(),
         }
     }
 }
@@ -145,7 +194,7 @@ impl Input {
         }
         let settings = self.stroke.as_ref().map_or(self.settings, |s| s.settings);
         point.pressure = if settings.pressure {
-            point.pressure.clamp(0., 1.)
+            settings.response.map(point.pressure)
         } else {
             1.
         };
@@ -170,11 +219,8 @@ impl Input {
         };
         // Repeated stationary events would create zero-length segments,
         // history entries and WebSocket traffic without changing any pixels.
-        let unchanged = components(output) == components(s.output)
-            && s.layer == layer
-            && s.brush.erase == brush.erase
-            && s.brush.color == brush.color
-            && s.brush.diameter == brush.diameter;
+        let unchanged =
+            components(output) == components(s.output) && s.layer == layer && s.brush == brush;
         s.layer = layer;
         s.brush = brush;
         s.time = time.max(s.time);
@@ -218,6 +264,47 @@ mod tests {
             y: 2048. - x,
             pressure,
         }
+    }
+
+    #[test]
+    fn response_keeps_endpoints_and_uses_the_selected_curve_until_release() {
+        let profile = Response {
+            curve: [40, 70, 90],
+            size: false,
+            opacity: false,
+            ..Default::default()
+        };
+        assert!(profile.valid());
+        assert!(
+            !Response {
+                curve: [15, 89, 80],
+                ..profile
+            }
+            .valid()
+        );
+        assert_eq!(profile.map(0.), 0.);
+        assert_eq!(profile.map(0.125), 0.2);
+        assert_eq!(profile.map(1.), 1.);
+        let mut brush = Brush::default();
+        profile.apply(&mut brush);
+        assert_eq!(brush.minimum, 100);
+        assert!(brush.fixed_opacity);
+        let mut input = Input::default();
+        input.settings.response = profile;
+        assert_eq!(
+            input.push(1, brush, sample(1., 0.5), 1.).unwrap().pressure,
+            0.7
+        );
+        input.settings.response = Response::default();
+        assert_eq!(
+            input.push(1, brush, sample(2., 0.5), 2.).unwrap().pressure,
+            0.7
+        );
+        input.end(true, |_, _, _| unreachable!());
+        assert_eq!(
+            input.push(1, brush, sample(3., 0.5), 3.).unwrap().pressure,
+            0.5
+        );
     }
 
     #[test]

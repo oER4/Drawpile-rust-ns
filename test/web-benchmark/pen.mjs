@@ -92,6 +92,37 @@ export async function exercisePen(sender, observer, waitFor, sameCanvas, databas
   const grouped = await stroke(sender, observer, waitFor, bundled, {group: true});
   assert.deepEqual(grouped.samples, original, "coalesced samples preserve order and pressure");
   await sameCanvas(sender, observer, "coalesced pen input");
+  await page.keyboard.press("d");
+  const editor = page.locator("#dynamics");
+  await editor.getByText("Soft", {exact:true}).click();
+  await editor.locator("#minimum").press("Home");
+  await editor.locator("#minimum").press("ArrowRight");
+  await editor.locator("#opacity-pressure").uncheck();
+  await editor.locator(".handle").nth(1).press("ArrowUp");
+  await page.screenshot({path: "results/pressure-editor.png"});
+  await editor.getByText("Apply", {exact:true}).click();
+  await editor.waitFor({state:"detached"});
+  const start = observer.received.length;
+  const custom = await stroke(sender, observer, waitFor, [[270,350,.5],[440,350,.7]]);
+  close(custom.samples[0].pressure, .73);
+  const [,style] = observer.received.slice(start).flatMap(f => f.batches)
+    .flatMap(b => b.commands).find(cmd => cmd.LayerPoint).LayerPoint;
+  assert.equal(style.minimum, 2);
+  assert.equal(style.fixed_opacity, true);
+  assert.equal(style.erase, false);
+  await sameCanvas(sender, observer, "custom pressure response");
+  await page.keyboard.press("e");
+  await page.keyboard.press("d");
+  assert.equal(await editor.locator("#minimum").inputValue(), "0", "eraser profile is independent");
+  await editor.getByText("Cancel").click();
+  await editor.waitFor({state:"detached"});
+  await page.keyboard.press("b");
+  await page.keyboard.press("d");
+  assert.equal(await editor.locator("#minimum").inputValue(), "2");
+  await editor.getByText("Reset").click();
+  await editor.getByText("Apply", {exact:true}).click();
+  await editor.waitFor({state:"detached"});
+  console.log("Custom curve, minimum size, opacity, eraser profile and synced pixels passed");
   const trace = [[270.125, 385, .25], [385, 405, 1]];
   await page.mouse.click(913, 486); // moving average, four samples
   await page.screenshot({path: "results/pen-average.png"});

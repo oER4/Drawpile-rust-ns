@@ -19,6 +19,7 @@ export async function serve(root) {
   const client = "rust";
   const assets = ["rustcanv.js", "rustcanv_bg.wasm", "export-worker.js"];
   if (html.includes('"./history.js"')) assets.push("history.js");
+  if (html.includes('"./brush.js"')) assets.push("brush.js");
   for (const name of ["index.html", ...assets]) {
     let body;
     try {

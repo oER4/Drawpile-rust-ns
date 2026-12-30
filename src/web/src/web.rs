@@ -36,6 +36,8 @@ struct Board {
     connection: Option<Connection>,
     brush: Brush,
     pen: crate::stabilizer::Input,
+    responses: [crate::stabilizer::Response; 2],
+    editing_pressure: bool,
     gradient: gradient::Settings,
     export: ExportOptions,
     pointer: Option<i32>,
@@ -137,6 +139,9 @@ impl Board {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.editing_pressure {
+            return false;
+        }
         if self.export.open {
             return self.export_key(key, cx);
         }
@@ -145,6 +150,7 @@ impl Board {
             return true;
         }
         match (ctrl, key) {
+            (false, "d") if self.view.tool == Tool::Draw => self.show_pressure(cx),
             (true, "s") => self.export_file(
                 if shift {
                     ExportFormat::Png
@@ -231,6 +237,10 @@ impl Board {
         };
         let mut brush = self.brush;
         brush.erase |= event.buttons() & 32 != 0;
+        self.pen.settings.response = self.responses[brush.erase as usize];
+        if self.pen.settings.pressure {
+            self.pen.settings.response.apply(&mut brush);
+        }
         let Some(sample) = self
             .pen
             .push(self.active, brush, sample, event.time_stamp())
@@ -262,7 +272,7 @@ impl Board {
     }
 
     fn pointer(&mut self, event: PointerEvent, window: &Window, cx: &mut Context<Self>) {
-        if self.export.open {
+        if self.export.open || self.editing_pressure {
             return;
         }
         let kind = event.type_();
@@ -733,6 +743,7 @@ pub fn start(webgl2: bool) {
                 move |event: web_sys::WheelEvent| {
                     let _ = handle.update(&mut wheel_app, |board, window, cx| {
                         if board.export.open
+                            || board.editing_pressure
                             || board.pointer.is_some()
                             || !workspace(window).contains(&point(
                                 px(event.client_x() as f32),
@@ -763,6 +774,7 @@ pub fn start(webgl2: bool) {
                     board.keyboard = Some(keyboard);
                     board.install_picker(cx);
                     board.install_project_picker(cx);
+                    board.load_pressure();
                     board.join_room(cx);
                 })
                 .unwrap();

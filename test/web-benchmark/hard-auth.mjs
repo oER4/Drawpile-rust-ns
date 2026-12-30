@@ -135,7 +135,7 @@ async function probe(page, hello, editAs) {
 
 try {
   await start("hard");
-  for (const path of ["/?user=Alice", "/rustcanv.js", "/rustcanv_bg.wasm", "/history.js", "/export-worker.js"]) {
+  for (const path of ["/?user=Alice", "/rustcanv.js", "/rustcanv_bg.wasm", "/history.js", "/brush.js", "/export-worker.js"]) {
     assert.equal((await fetch(backend + path)).status, 401);
   }
   await denied({}, 401);

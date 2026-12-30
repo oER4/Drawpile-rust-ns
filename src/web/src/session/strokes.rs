@@ -93,7 +93,7 @@ fn runs(commands: &[(u64, Command)]) -> Option<Runs> {
                     if l == layer
                         && b.color == brush.color
                         && b.diameter.to_bits() == brush.diameter.to_bits()
-                        && b.erase == brush.erase =>
+                        && b.flags() == brush.flags() =>
                 {
                     let mut bytes = [0; SAMPLE];
                     bincode::serialize_into(&mut bytes[..], &sample).ok()?;

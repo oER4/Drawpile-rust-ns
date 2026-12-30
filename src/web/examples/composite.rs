@@ -19,7 +19,7 @@ fn main() {
                 Brush {
                     diameter,
                     color: [id as u8, (id * 89) as u8, (id * 47) as u8],
-                    erase: false,
+                    ..Brush::default()
                 },
                 Sample {
                     x: (id * 37 % 62) as f32 + 1.,

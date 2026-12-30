@@ -94,10 +94,10 @@ assert(glue.includes(createFrameClock.toString()) && glue.includes("rustcanvFram
 assert(glue.equals(gunzipSync(readFileSync(new URL("rustcanv.js.gz", dist)))));
 const mod = new WebAssembly.Module(wasm);
 assert.deepEqual([...new Set(WebAssembly.Module.imports(mod).map(entry => entry.module))], ["./rustcanv_bg.js"]);
-for (const name of ["start", "encode_image", "history_buffer_bytes", "history_allocated_bytes", "history_offloaded_bytes", "history_restored_blocks"]) {
+for (const name of ["start", "pressure_preview", "encode_image", "history_buffer_bytes", "history_allocated_bytes", "history_offloaded_bytes", "history_restored_blocks"]) {
   assert(WebAssembly.Module.exports(mod).some(entry => entry.name === name && entry.kind === "function"), name);
 }
-for (const name of ["export-worker.js", "history.js"]) {
+for (const name of ["export-worker.js", "history.js", "brush.js"]) {
   const asset = readFileSync(new URL(name, dist));
   assert(asset.equals(readFileSync(new URL(name, import.meta.url))));
   assert(asset.equals(gunzipSync(readFileSync(new URL(name + ".gz", dist)))));

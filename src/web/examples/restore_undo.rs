@@ -29,7 +29,7 @@ fn sketch(strokes: usize) -> Vec<Vec<u8>> {
                 [200, 80, 45]
             },
             diameter: 6.,
-            erase: false,
+            ..Brush::default()
         };
         for step in 0..5 {
             let mut commands = Vec::new();

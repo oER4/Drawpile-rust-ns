@@ -281,11 +281,70 @@ pub struct Sample {
     pub pressure: f32,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brush {
     pub diameter: f32,
     pub color: [u8; 3],
     pub erase: bool,
+    pub minimum: u8,
+    pub fixed_opacity: bool,
+}
+
+// Preserve the eight-byte brush record used by existing bincode undo pages.
+// Bits 0 and 1 select erase and fixed opacity; bits 2..7 store 2% steps.
+impl Brush {
+    pub(crate) fn flags(self) -> u8 {
+        self.erase as u8 | (self.fixed_opacity as u8) << 1 | (self.minimum / 2) << 2
+    }
+
+    pub(crate) fn from_flags(diameter: f32, color: [u8; 3], flags: u8) -> Option<Self> {
+        let minimum = (flags >> 2) * 2;
+        (minimum <= 100).then_some(Self {
+            diameter,
+            color,
+            minimum,
+            erase: flags & 1 != 0,
+            fixed_opacity: flags & 2 != 0,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Brush")]
+struct BrushJson {
+    diameter: f32,
+    color: [u8; 3],
+    erase: bool,
+    #[serde(default)]
+    minimum: u8,
+    #[serde(default)]
+    fixed_opacity: bool,
+}
+
+impl Serialize for Brush {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            BrushJson::serialize(self, serializer)
+        } else {
+            (self.diameter, self.color, self.flags()).serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Brush {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let brush = BrushJson::deserialize(deserializer)?;
+            if brush.minimum > 100 || !brush.minimum.is_multiple_of(2) {
+                return Err(serde::de::Error::custom("invalid minimum diameter"));
+            }
+            Ok(brush)
+        } else {
+            let (diameter, color, flags) = Deserialize::deserialize(deserializer)?;
+            Self::from_flags(diameter, color, flags)
+                .ok_or_else(|| serde::de::Error::custom("invalid brush flags"))
+        }
+    }
 }
 
 impl Default for Brush {
@@ -294,6 +353,8 @@ impl Default for Brush {
             diameter: 4.,
             color: [0; 3],
             erase: false,
+            minimum: 0,
+            fixed_opacity: false,
         }
     }
 }
@@ -421,7 +482,7 @@ impl Drawing {
             ]
         };
         let Some((from, mut distance_to_dab)) = self.pens.get(&client).copied() else {
-            let stamp = Stamp::new(brush.diameter, sample);
+            let stamp = Stamp::new(brush, sample);
             self.stamp(&stamp, color, &mut changed);
             self.pens.insert(client, (sample, stamp.spacing));
             return;
@@ -435,7 +496,7 @@ impl Drawing {
             }
             let t = distance_to_dab / distance;
             let stamp = Stamp::new(
-                brush.diameter,
+                brush,
                 Sample {
                     x: from.x + dx * t,
                     y: from.y + dy * t,
@@ -505,23 +566,27 @@ fn round_component(value: f32) -> u8 {
     if value < 0.5 { 0 } else { (value + 0.5) as u8 }
 }
 
-fn pressure_diameter(diameter: f32, pressure: f32) -> f32 {
+fn pressure_diameter(brush: Brush, pressure: f32) -> f32 {
     let lower = (pressure * 4.).floor() * 0.25;
     let size = lower * lower + (pressure - lower) * (2. * lower + 0.25);
-    diameter * size
+    let floor = brush.minimum as f32 / 100.;
+    brush.diameter * (floor + (1. - floor) * size)
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
 impl Brush {
     pub(crate) fn tip_size(self, point: Sample) -> f32 {
-        pressure_diameter(self.diameter, point.pressure.clamp(0., 1.)).max(1.)
+        pressure_diameter(self, point.pressure.clamp(0., 1.)).max(1.)
     }
 }
 
 impl Stamp {
-    fn new(diameter: f32, mut point: Sample) -> Self {
+    fn new(brush: Brush, mut point: Sample) -> Self {
         point.pressure = point.pressure.clamp(0., 1.);
-        let diameter = pressure_diameter(diameter, point.pressure);
+        let diameter = pressure_diameter(brush, point.pressure);
+        if brush.fixed_opacity && point.pressure > 0. {
+            point.pressure = 1.;
+        }
         let radius = (diameter / 2.).max(0.5);
         // Pixel centers outside this support have zero coverage.
         // Small dabs use a bilinear footprint with a full pixel of support.
@@ -682,7 +747,7 @@ mod tests {
         let mut brush = Brush {
             diameter: 6.,
             color: [17, 95, 208],
-            erase: false,
+            ..Brush::default()
         };
         for erase in [false, true] {
             brush.erase = erase;
@@ -716,7 +781,13 @@ mod tests {
             (7., 7., 4.),
             (42., 44., 21.),
         ] {
-            let stamp = Stamp::new(diameter, sample(x, y, 0.75));
+            let stamp = Stamp::new(
+                Brush {
+                    diameter,
+                    ..Brush::default()
+                },
+                sample(x, y, 0.75),
+            );
             for tile in [&mut sparse, &mut dense] {
                 stamp.paint(tile, (0, 0), [100., 150., 20., 255.]);
             }
@@ -739,6 +810,7 @@ mod tests {
                     diameter,
                     erase,
                     color: [23, 107, 234],
+                    ..Brush::default()
                 };
                 let color = if erase {
                     [0.; 4]
@@ -753,7 +825,7 @@ mod tests {
                 for point in [from, to] {
                     grouped.draw(1, brush, point, |_| changes += 1);
                 }
-                let first = Stamp::new(diameter, from);
+                let first = Stamp::new(brush, from);
                 let mut position = first.spacing;
                 let dx = to.x - from.x;
                 let dy = to.y - from.y;
@@ -763,7 +835,7 @@ mod tests {
                 while position <= distance {
                     let t = position / distance;
                     let stamp = Stamp::new(
-                        diameter,
+                        brush,
                         sample(
                             from.x + dx * t,
                             from.y + dy * t,
@@ -779,6 +851,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn brush_dynamics_keep_legacy_binary_layout_and_reject_invalid_flags() {
+        let legacy = bincode::serialize(&(8f32, [1u8, 2, 3], true)).unwrap();
+        let brush: Brush = bincode::deserialize(&legacy).unwrap();
+        assert_eq!(
+            brush,
+            serde_json::from_str::<Brush>(r#"{"diameter":8,"color":[1,2,3],"erase":true}"#)
+                .unwrap()
+        );
+        assert_eq!(bincode::serialize(&brush).unwrap(), legacy);
+        for flags in 0..=u8::MAX {
+            if let Some(brush) = Brush::from_flags(8., [1, 2, 3], flags) {
+                assert!(flags < 204);
+                let record = bincode::serialize(&brush).unwrap();
+                assert_eq!(record.len(), 8);
+                assert_eq!(record[7], flags);
+                assert_eq!(bincode::deserialize::<Brush>(&record).unwrap(), brush);
+            } else {
+                assert!(flags >= 204);
+            }
+        }
+    }
+
+    #[test]
+    fn size_and_opacity_have_independent_pressure_controls() {
+        let mut brush = Brush {
+            diameter: 40.,
+            minimum: 50,
+            ..Brush::default()
+        };
+        let mid = sample(30., 30., 0.5);
+        assert_eq!(brush.tip_size(mid), 25.);
+        assert_eq!(Stamp::new(brush, mid).point.pressure, 0.5);
+        brush.fixed_opacity = true;
+        assert_eq!(Stamp::new(brush, mid).radius, 12.5);
+        assert_eq!(Stamp::new(brush, mid).point.pressure, 1.);
+        let mut drawing = Drawing::default();
+        drawing.draw(1, brush, sample(1., 1., 0.), |_| {
+            panic!("zero pressure must not paint")
+        });
+        brush.minimum = 100;
+        assert_eq!(brush.tip_size(mid), 40.);
     }
 
     #[test]

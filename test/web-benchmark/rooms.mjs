@@ -44,7 +44,8 @@ function batch(frame) {
   if (count) {
     const layer = Number(view.getBigUint64(17, true));
     const brush = {
-      diameter: view.getFloat32(25, true), color: [...frame.subarray(29, 32)], erase: !!frame[32],
+      diameter: view.getFloat32(25, true), color: [...frame.subarray(29, 32)], erase: !!(frame[32] & 1),
+      minimum: (frame[32] >> 2) * 2, fixed_opacity: !!(frame[32] & 2),
     };
     for (let i = 0; i < count; i++) {
       const offset = 33 + 12 * i;

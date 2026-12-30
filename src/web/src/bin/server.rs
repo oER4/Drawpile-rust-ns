@@ -932,6 +932,7 @@ mod server {
             .unwrap_or_else(|| root.join("data/rooms.redb"));
         let app = Router::new()
             .route("/", index)
+            .route("/brush.js", asset(&dist, "brush.js", "text/javascript")?)
             .route(
                 "/rustcanv.js",
                 asset(&dist, "rustcanv.js", "text/javascript")?,

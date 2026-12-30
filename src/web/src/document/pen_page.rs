@@ -134,7 +134,7 @@ pub(super) fn pack(mut marks: &[Mark]) -> Option<Vec<u8>> {
             match m.kind {
                 MarkKind::Point(b, sample, s)
                     if b.diameter.to_bits() == brush.diameter.to_bits()
-                        && b.erase == brush.erase
+                        && b.flags() == brush.flags()
                         && b.color == brush.color
                         && s.pen.map(|p| bits(p.0)) == previous.map(bits) =>
                 {
@@ -319,7 +319,9 @@ mod tests {
             let brush = Brush {
                 diameter: (4 + writer % 8) as f32,
                 color: [71, 53, 17].map(|n| ((writer * n) % 255) as u8),
-                erase: false,
+                minimum: 40,
+                fixed_opacity: true,
+                ..Brush::default()
             };
             let mut marks = Vec::with_capacity(PAGE);
             for i in 0..PAGE * 4 {

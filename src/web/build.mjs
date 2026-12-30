@@ -20,10 +20,10 @@ for (const op of ["request", "cancel"]) {
   source = source.replace(call, `rustcanvFrames.${op}(arg0, arg1)`);
 }
 writeFileSync(glue, `${source}\nconst rustcanvFrames = (${createFrameClock})();\n`);
-for (const name of ["index.html", "export-worker.js", "history.js"]) {
+for (const name of ["index.html", "export-worker.js", "history.js", "brush.js"]) {
   copyFileSync(new URL(name, import.meta.url), new URL("dist/" + name, import.meta.url));
 }
-for (const name of ["rustcanv.js", "rustcanv_bg.wasm", "export-worker.js", "history.js"]) {
+for (const name of ["rustcanv.js", "rustcanv_bg.wasm", "export-worker.js", "history.js", "brush.js"]) {
   const file = new URL("dist/" + name, import.meta.url);
   writeFileSync(new URL("dist/" + name + ".gz", import.meta.url), gzipSync(readFileSync(file)));
 }
